@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use super::{normalize_origin, parse_origin};
+use super::{HeaderPolicy, normalize_origin, parse_origin};
 use anyhow::Context;
 use axum::{
     body::Body,
@@ -9,7 +9,7 @@ use axum::{
 };
 use bhttp::{ControlData, Mode, stream::AsyncMessage};
 
-use futures::TryStreamExt;
+use futures::{StreamExt, TryStreamExt};
 use http_body::Frame;
 use http_body_util::{BodyExt, StreamBody};
 use reqwest::{
@@ -18,7 +18,7 @@ use reqwest::{
     redirect::Policy,
 };
 use tokio::{
-    io::{AsyncWrite, AsyncWriteExt, SimplexStream, WriteHalf},
+    io::{AsyncWrite, AsyncWriteExt, DuplexStream, SimplexStream, WriteHalf},
     sync::oneshot,
 };
 use tokio_util::{
@@ -87,6 +87,23 @@ impl<S> BHTTPRequest<S> {
             body,
             connection_fields,
         })
+    }
+
+    pub fn forward_headers(
+        &mut self,
+        outer: &HeaderMap,
+        names: &[HeaderName],
+    ) -> anyhow::Result<()> {
+        let outer_connection = header_names(outer, CONNECTION)?;
+        for name in names {
+            if outer_connection.contains(name) || self.connection_fields.contains(name) {
+                continue;
+            }
+            for value in outer.get_all(name) {
+                self.headers.append(name.clone(), value.clone());
+            }
+        }
+        Ok(())
     }
 
     pub fn path(&self) -> &Uri {
@@ -222,38 +239,89 @@ where
 
 pub fn encrypted_response<W>(
     response: reqwest::Response,
-    encrypt: impl FnOnce(WriteHalf<SimplexStream>) -> W,
-) -> Response
+    policy: &HeaderPolicy,
+    encrypt: impl FnOnce(WriteHalf<DuplexStream>) -> W,
+) -> anyhow::Result<Response>
 where
     W: futures::io::AsyncWrite + Send + Unpin + 'static,
 {
-    let (reader, writer) = tokio::io::simplex(64 * 1024);
-    let mut encrypter = encrypt(writer).compat_write();
-
-    tokio::spawn(async move {
-        let res = async move {
-            pipe_http_to_bhttp(response, &mut encrypter).await?;
-            encrypter.shutdown().await?;
-
-            Ok::<(), anyhow::Error>(())
-        };
-
-        if let Err(error) = res.await {
-            log::error!("Pipe closed unexpectedly: {error:#?}");
+    let mut headers = response.headers().clone();
+    strip_proxy_headers(&mut headers)?;
+    let mut outer = HeaderMap::new();
+    for name in &policy.response {
+        for value in headers.get_all(name) {
+            outer.append(name.clone(), value.clone());
         }
+    }
+    outer.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("message/ohttp-chunked-res"),
+    );
+    let trailer_names = policy.response_trailers.clone();
+    if !trailer_names.is_empty() {
+        outer.insert(
+            axum::http::header::TRAILER,
+            HeaderValue::from_str(
+                &trailer_names
+                    .iter()
+                    .map(HeaderName::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            )?,
+        );
+    }
+    // DuplexStream closes on drop, including failure and cancellation paths.
+    let (reader, writer) = tokio::io::duplex(64 * 1024);
+    let (_, writer) = tokio::io::split(writer);
+    let mut encrypter = encrypt(writer).compat_write();
+    let (mut completion_tx, completion_rx) = oneshot::channel();
+    tokio::spawn(async move {
+        let relay = async {
+            let trailers = pipe_http_to_bhttp(response, &mut encrypter).await?;
+            encrypter.shutdown().await?;
+            let mut selected = HeaderMap::new();
+            for name in trailer_names {
+                for value in trailers.get_all(&name) {
+                    selected.append(name.clone(), value.clone());
+                }
+            }
+            combine_trailer_values(&selected)
+        };
+        let result = tokio::select! {
+            result = relay => result,
+            _ = completion_tx.closed() => return,
+        };
+        drop(encrypter);
+        if let Err(error) = &result {
+            log::error!("Pipe closed unexpectedly: {error:#}");
+        }
+        let _ = completion_tx.send(result.map_err(std::io::Error::other));
     });
-
-    (
-        [(CONTENT_TYPE, "message/ohttp-chunked-res")],
-        Body::from_stream(ReaderStream::new(reader)),
-    )
-        .into_response()
+    let completion = futures::stream::once(async move {
+        completion_rx
+            .await
+            .map_err(std::io::Error::other)?
+            .map(|trailers| {
+                if trailers.is_empty() {
+                    None
+                } else {
+                    Some(Frame::trailers(trailers))
+                }
+            })
+    })
+    .filter_map(|result| async move { result.transpose() });
+    let frames = ReaderStream::new(reader)
+        .map_ok(Frame::data)
+        .chain(completion);
+    let mut response = Body::new(StreamBody::new(frames)).into_response();
+    *response.headers_mut() = outer;
+    Ok(response)
 }
 
 async fn pipe_http_to_bhttp<A: AsyncWrite + Unpin>(
     response: reqwest::Response,
     writer: &mut A,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<HeaderMap> {
     let mut headers = response.headers().clone();
     let connection_fields = strip_proxy_headers(&mut headers)?;
     let mut header = vec![3]; // Indeterminate-length BHTTP response.
@@ -297,15 +365,30 @@ async fn pipe_http_to_bhttp<A: AsyncWrite + Unpin>(
 
     // End the content, then serialize the separate BHTTP trailer section.
     let mut ending = vec![0];
-    field_section(&trailers.unwrap_or_default())
-        .write_bhttp(Mode::IndeterminateLength, &mut ending)?;
+    let trailers = trailers.unwrap_or_default();
+    field_section(&trailers).write_bhttp(Mode::IndeterminateLength, &mut ending)?;
     writer.write_all(&ending).await?;
     writer.flush().await?;
 
-    Ok(())
+    Ok(trailers)
 }
 
 const MAX_TRAILER_BYTES: usize = 64 * 1024;
+
+pub(super) fn validate_forwarded_name(name: &HeaderName, trailers: bool) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !STRIPPED_HEADERS.contains(&name.as_str())
+            && !matches!(
+                name.as_str(),
+                "content-type" | "content-encoding" | "content-range" | "trailer"
+            ),
+        "transport or envelope header cannot be forwarded: {name}"
+    );
+    if trailers {
+        validate_trailer_name(name)?;
+    }
+    Ok(())
+}
 
 fn validate_trailer_name(name: &HeaderName) -> anyhow::Result<()> {
     anyhow::ensure!(
@@ -424,6 +507,145 @@ mod tests {
             frames,
         ))))
         .into()
+    }
+
+    #[test]
+    fn copies_repeated_request_values_and_excludes_connection_fields() {
+        let mut outer = HeaderMap::new();
+        outer.append("x-id", HeaderValue::from_static("one"));
+        outer.append("x-id", HeaderValue::from_static("two"));
+        outer.insert(CONNECTION, HeaderValue::from_static("x-hop"));
+        outer.insert("x-hop", HeaderValue::from_static("hidden"));
+        outer.insert("x-inner-hop", HeaderValue::from_static("hidden"));
+        let mut request = BHTTPRequest {
+            to: "/".parse().unwrap(),
+            method: Method::GET,
+            headers: HeaderMap::new(),
+            body: {
+                use bhttp::stream::AsyncReadMessage;
+                bhttp::Message::async_read(futures::io::Cursor::new(Vec::<u8>::new()))
+            },
+            connection_fields: [HeaderName::from_static("x-inner-hop")].into(),
+        };
+        let names = ["x-id", "x-hop", "x-inner-hop", "x-missing"].map(HeaderName::from_static);
+        request.forward_headers(&outer, &names).unwrap();
+        assert_eq!(
+            request.headers.get_all("x-id").iter().collect::<Vec<_>>(),
+            ["one", "two"]
+        );
+        assert_eq!(request.headers.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn outer_body_reports_errors_and_terminates_without_trailers() {
+        use tokio_util::compat::TokioAsyncWriteCompatExt;
+        let policy = HeaderPolicy::default();
+        let failed = response(vec![Err(std::io::Error::other("backend disconnected"))]);
+        let outer = encrypted_response(failed, &policy, |writer| writer.compat_write()).unwrap();
+        let collected = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            outer.into_body().collect(),
+        )
+        .await
+        .unwrap();
+        assert!(collected.is_err());
+        let outer =
+            encrypted_response(response(vec![]), &policy, |writer| writer.compat_write()).unwrap();
+        let collected = outer.into_body().collect().await.unwrap();
+        assert!(collected.trailers().is_none());
+    }
+
+    #[tokio::test]
+    async fn outer_trailers_preserve_repeated_values() {
+        use tokio_util::compat::TokioAsyncWriteCompatExt;
+        let mut trailers = HeaderMap::new();
+        trailers.append("x-usage", HeaderValue::from_static("one"));
+        trailers.append("x-usage", HeaderValue::from_static("two"));
+        let policy = HeaderPolicy {
+            response_trailers: vec![HeaderName::from_static("x-usage")],
+            ..Default::default()
+        };
+        let outer = encrypted_response(
+            response(vec![Ok(Frame::trailers(trailers))]),
+            &policy,
+            |writer| writer.compat_write(),
+        )
+        .unwrap();
+        let collected = outer.into_body().collect().await.unwrap();
+        assert_eq!(collected.trailers().unwrap()["x-usage"], "one, two");
+    }
+
+    #[tokio::test]
+    async fn failed_encryption_finalization_emits_body_error() {
+        struct FailClose;
+        impl futures::io::AsyncWrite for FailClose {
+            fn poll_write(
+                self: std::pin::Pin<&mut Self>,
+                _: &mut std::task::Context<'_>,
+                buf: &[u8],
+            ) -> std::task::Poll<std::io::Result<usize>> {
+                std::task::Poll::Ready(Ok(buf.len()))
+            }
+            fn poll_flush(
+                self: std::pin::Pin<&mut Self>,
+                _: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+            fn poll_close(
+                self: std::pin::Pin<&mut Self>,
+                _: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::task::Poll::Ready(Err(std::io::Error::other("encryption failed")))
+            }
+        }
+        let mut trailers = HeaderMap::new();
+        trailers.insert("x-usage", HeaderValue::from_static("one"));
+        let policy = HeaderPolicy {
+            response_trailers: vec![HeaderName::from_static("x-usage")],
+            ..Default::default()
+        };
+        let outer = encrypted_response(
+            response(vec![Ok(Frame::trailers(trailers))]),
+            &policy,
+            |_| FailClose,
+        )
+        .unwrap();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            outer.into_body().collect(),
+        )
+        .await
+        .unwrap();
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn dropping_outer_body_cancels_pending_backend() {
+        use tokio_util::compat::TokioAsyncWriteCompatExt;
+        struct DropSignal(Option<oneshot::Sender<()>>);
+        impl Drop for DropSignal {
+            fn drop(&mut self) {
+                let _ = self.0.take().unwrap().send(());
+            }
+        }
+        let (tx, rx) = oneshot::channel();
+        let guard = DropSignal(Some(tx));
+        let stream = futures::stream::once(async move {
+            let _guard = guard;
+            futures::future::pending::<Result<Frame<axum::body::Bytes>, std::io::Error>>().await
+        });
+        let backend =
+            axum::http::Response::new(reqwest::Body::wrap(StreamBody::new(stream))).into();
+        let outer = encrypted_response(backend, &HeaderPolicy::default(), |writer| {
+            writer.compat_write()
+        })
+        .unwrap();
+        drop(outer);
+        tokio::time::timeout(std::time::Duration::from_secs(2), rx)
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]

@@ -37,6 +37,23 @@ forward_to = "http://127.0.0.1:8080"
 
 Routes match decrypted request paths on segment boundaries. The matched prefix is replaced with the backend URL's path, preserving the request query: `/api/v1?q=x` becomes `http://127.0.0.1:8080/v1?q=x`. The configured backend determines the host, not the encapsulated authority. Redirects are not followed; hop-by-hop headers are stripped and request and response trailers are forwarded inside the encrypted BHTTP message. Request trailer names must be declared in the `Trailer` header before streaming begins (required by the HTTP/1 backend transport); undeclared or forbidden fields fail the request. Trailer fields are limited to 64 KiB in total name/value bytes. The Reticle client does not yet expose trailers. Use `[gateway]` with `routes = []` if no forwarding routes are needed.
 
+### Forwarding fields across the encryption boundary
+
+Optional global allowlists copy selected fields without removing them from the encrypted message:
+
+```toml
+[gateway.headers]
+request = ["x-request-id"]
+response = ["x-request-id"]
+response_trailers = ["x-token-usage"]
+```
+
+`request` copies outer HTTP request headers into the backend request. If a selected name occurs in both outer and encrypted request headers, the gateway returns HTTP 400 before contacting the backend, even when values match. `response` copies backend headers into the outer response. `response_trailers` copies backend trailers into outer HTTP trailers after the encrypted stream finishes successfully. For example, a CVM LLM router can report `x-token-usage` at the end of its stream for an external billing consumer. These selected response fields are visible outside encryption.
+
+Lists default to empty, names are case-insensitive, absent fields are ignored, and repeated header values are preserved. Repeated outer trailer values are comma-combined for HTTP/1 compatibility. Invalid names, transport-controlled fields, and envelope fields such as `content-type`, `content-encoding`, `content-range`, and `trailer` are rejected at startup; trailer rules also enforce the existing forbidden-field restrictions. Fields named by `Connection` are excluded. Rules apply to every gateway route and do not rename fields.
+
+Use a client that exposes HTTP body trailer frames, advertise `TE: trailers` for HTTP/1.1, and consume the complete response body before reading trailers. The gateway supplies the outer `Trailer` declaration and does not buffer the complete response or promote trailers into initial headers. In Rust, convert a `reqwest::Response` into `http::Response<reqwest::Body>` and use `http_body_util::BodyExt::frame()` to inspect data and trailer frames. Convenience methods such as `bytes()` discard trailers. Browser Fetch and the Reticle client do not expose these trailers; CORS behavior is unchanged.
+
 | Variable | Purpose |
 | --- | --- |
 | `RETICLE_CONFIG` | Gateway configuration path. |

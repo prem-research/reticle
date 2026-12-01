@@ -12,8 +12,8 @@ use axum::{
     Router,
     body::Body,
     extract::State,
-    http::Uri,
-    response::Response,
+    http::{HeaderMap, StatusCode, Uri},
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use bhttp::stream::AsyncReadMessage;
@@ -37,7 +37,46 @@ struct RouteEntry {
 /// configures the header forwarding between
 /// ohttp context and clear context
 #[derive(Default, Deserialize)]
-pub struct HeadersConfig {}
+pub struct HeadersConfig {
+    #[serde(default)]
+    request: Vec<String>,
+    #[serde(default)]
+    response: Vec<String>,
+    #[serde(default)]
+    response_trailers: Vec<String>,
+}
+
+#[derive(Default)]
+pub struct HeaderPolicy {
+    request: Vec<axum::http::HeaderName>,
+    response: Vec<axum::http::HeaderName>,
+    response_trailers: Vec<axum::http::HeaderName>,
+}
+
+impl HeadersConfig {
+    fn build(self) -> anyhow::Result<HeaderPolicy> {
+        fn names(
+            values: Vec<String>,
+            trailers: bool,
+        ) -> anyhow::Result<Vec<axum::http::HeaderName>> {
+            let mut names = Vec::new();
+            for value in values {
+                let name = axum::http::HeaderName::from_bytes(value.as_bytes())
+                    .context("invalid forwarding header name")?;
+                rewrite::validate_forwarded_name(&name, trailers)?;
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            Ok(names)
+        }
+        Ok(HeaderPolicy {
+            request: names(self.request, false)?,
+            response: names(self.response, false)?,
+            response_trailers: names(self.response_trailers, true)?,
+        })
+    }
+}
 
 #[derive(Deserialize)]
 pub struct ReverseProxyConfig {
@@ -65,7 +104,11 @@ impl ReverseProxyConfig {
             })
             .collect::<anyhow::Result<BTreeMap<_, _>>>()?;
 
-        Ok(ReverseProxy { client, routes })
+        Ok(ReverseProxy {
+            client,
+            routes,
+            headers: self.headers.build()?,
+        })
     }
 }
 
@@ -75,6 +118,7 @@ pub struct RouteSettings {
 }
 
 pub struct ReverseProxy {
+    headers: HeaderPolicy,
     client: ProxyClient,
     routes: BTreeMap<String, RouteSettings>,
 }
@@ -155,6 +199,7 @@ pub fn router(state: GatewayState) -> Router {
 
 pub async fn ohttp_tunnel(
     State(state): State<Arc<GatewayState>>,
+    outer_headers: HeaderMap,
     body: Body,
 ) -> ApiResult<Response> {
     let server = state.server.clone();
@@ -169,7 +214,19 @@ pub async fn ohttp_tunnel(
         .await
         .context("failed getting headers from OHTTP request")?;
 
-    let forwarded_request = BHTTPRequest::from_bhttp(header, async_request)?;
+    let policy = &state.reverse_proxy.headers;
+    if header.iter().any(|field| {
+        axum::http::HeaderName::from_bytes(field.name())
+            .is_ok_and(|name| policy.request.contains(&name) && outer_headers.contains_key(&name))
+    }) {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            "forwarded request header conflicts with encrypted request",
+        )
+            .into_response());
+    }
+    let mut forwarded_request = BHTTPRequest::from_bhttp(header, async_request)?;
+    forwarded_request.forward_headers(&outer_headers, &policy.request)?;
     let rerouted = state
         .reverse_proxy
         .reroute(forwarded_request.path())
@@ -188,9 +245,9 @@ pub async fn ohttp_tunnel(
         .await
         .context("failed sinking the rest of the request")?;
 
-    let response = encrypted_response(response, move |to| {
+    let response = encrypted_response(response, policy, move |to| {
         request.response(to.compat_write()).unwrap()
-    });
+    })?;
 
     Ok(response)
 }
@@ -242,6 +299,33 @@ pub(super) fn normalize_origin(uri: Uri) -> anyhow::Result<Uri> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_forwarding_configuration() {
+        let empty: HeadersConfig = serde_json::from_str("{}").unwrap();
+        let policy = empty.build().unwrap();
+        assert!(
+            policy.request.is_empty()
+                && policy.response.is_empty()
+                && policy.response_trailers.is_empty()
+        );
+        let config: HeadersConfig = serde_json::from_value(serde_json::json!({
+            "request": ["X-Request-ID", "x-request-id"]
+        }))
+        .unwrap();
+        assert_eq!(config.build().unwrap().request.len(), 1);
+        for (category, name) in [
+            ("request", "bad name"),
+            ("request", "host"),
+            ("response", "content-type"),
+            ("response", "trailer"),
+            ("response_trailers", "authorization"),
+        ] {
+            let config: HeadersConfig =
+                serde_json::from_value(serde_json::json!({category: [name]})).unwrap();
+            assert!(config.build().is_err(), "{category}: {name}");
+        }
+    }
 
     #[test]
     fn reroutes_normalized_paths_on_segment_boundaries() {
