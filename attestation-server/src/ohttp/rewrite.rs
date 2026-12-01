@@ -1,15 +1,15 @@
-use std::{marker::PhantomData, panic};
-
+use super::{normalize_origin, parse_origin};
 use anyhow::Context;
+use axum::{
+    body::Body,
+    http::{Uri, header::CONTENT_TYPE},
+    response::{IntoResponse, Response},
+};
 use bhttp::{ControlData, Mode, stream::AsyncMessage};
 use reqwest::{
     Method, Url,
     header::{CONNECTION, HeaderMap, HeaderName, HeaderValue},
     redirect::Policy,
-};
-use rocket::{
-    http::{ContentType, uri::Origin},
-    response::Responder,
 };
 use tokio::io::{AsyncWrite, AsyncWriteExt, SimplexStream, WriteHalf};
 use tokio_util::compat::{FuturesAsyncReadCompatExt, FuturesAsyncWriteCompatExt};
@@ -29,7 +29,7 @@ static NOPROXY_HEADERS: &[&str] = &[
 ];
 
 pub struct BHTTPRequest<S> {
-    to: Origin<'static>,
+    to: Uri,
     method: Method,
     headers: HeaderMap,
     body: AsyncMessage<S>,
@@ -57,9 +57,7 @@ impl<S> BHTTPRequest<S> {
         let method = Method::from_bytes(method).context("invalid method")?;
 
         let path = String::from_utf8(path.clone()).context("request path is not valid utf-8")?;
-        let path =
-            Origin::parse_owned(path).map_err(|_| anyhow::format_err!("failed parsing origin"))?;
-        let path = path.into_normalized();
+        let path = normalize_origin(parse_origin(&path)?)?;
 
         let mut headers = HeaderMap::new();
 
@@ -98,7 +96,7 @@ impl<S> BHTTPRequest<S> {
         })
     }
 
-    pub fn path(&self) -> &Origin<'static> {
+    pub fn path(&self) -> &Uri {
         &self.to
     }
 }
@@ -125,7 +123,7 @@ impl ProxyClient {
         to: Url,
     ) -> anyhow::Result<reqwest::Response>
     where
-        S: rocket::futures::AsyncRead + Unpin,
+        S: futures::io::AsyncRead + Unpin,
     {
         // due to lifetime requirements we spin a
         // simplex writer coroutine to transport bytes from
@@ -167,67 +165,40 @@ impl ProxyClient {
 
         let (_, response) = tokio::try_join!(relay, request_dump)?;
 
-        // flush out the remaining request bytes
-
         Ok(response)
     }
 }
 
-pub struct OHTTPResponder<W, S>
-where
-    W: futures::io::AsyncWrite + Send + Sync,
-    S: FnOnce(WriteHalf<SimplexStream>) -> W + Send,
-{
-    ohttp_encrypter: S,
+pub fn encrypted_response<W>(
     response: reqwest::Response,
-
-    _rewriter_variance: PhantomData<fn(()) -> W>,
-}
-
-impl<W, S> OHTTPResponder<W, S>
+    encrypt: impl FnOnce(WriteHalf<SimplexStream>) -> W,
+) -> Response
 where
-    W: futures::io::AsyncWrite + Send + Sync,
-    S: FnOnce(WriteHalf<SimplexStream>) -> W + Send,
+    W: futures::io::AsyncWrite + Send + Unpin + 'static,
 {
-    pub fn new(response: reqwest::Response, ohttp_encrypter: S) -> Self {
-        Self {
-            ohttp_encrypter,
-            response,
-            _rewriter_variance: PhantomData,
+    let (reader, writer) = tokio::io::simplex(64 * 1024);
+    let mut encrypter = encrypt(writer).compat_write();
+
+    tokio::spawn(async move {
+        let res = async move {
+            // we pipe the body into the encrypter
+            // which encrypts and pipes the body into the response
+            pipe_http_to_bhttp(response, &mut encrypter).await?;
+            encrypter.shutdown().await?;
+
+            Ok::<(), anyhow::Error>(())
+        };
+
+        if let Err(error) = res.await {
+            log::error!("Pipe closed unexpectedly: {error:#?}");
         }
-    }
-}
+    });
 
-impl<'r, 'o, W, S> Responder<'r, 'o> for OHTTPResponder<W, S>
-where
-    'o: 'r,
-    W: futures::io::AsyncWrite + Send + Sync + Unpin + 'static,
-    S: FnOnce(WriteHalf<SimplexStream>) -> W + Send,
-{
-    fn respond_to(self, _request: &'r rocket::Request<'_>) -> rocket::response::Result<'o> {
-        let (reader, writer) = tokio::io::simplex(64 * 1024);
-        let mut encrypter = (self.ohttp_encrypter)(writer).compat_write();
-
-        tokio::spawn(async move {
-            let res = async move {
-                // we pipe the body into the encrypter
-                // which encrypts and pipes the body into the response
-                pipe_http_to_bhttp(self.response, &mut encrypter).await?;
-                encrypter.shutdown().await?;
-
-                Ok::<(), anyhow::Error>(())
-            };
-
-            if let Err(error) = res.await {
-                log::error!("Pipe closed unexpectedly: {error:#?}");
-            }
-        });
-
-        rocket::Response::build()
-            .header(ContentType::new("message", "ohttp-chunked-res"))
-            .streamed_body(reader)
-            .ok()
-    }
+    (
+        [(CONTENT_TYPE, "message/ohttp-chunked-res")],
+        Body::from_stream(tokio_util::io::ReaderStream::new(reader)),
+    )
+        .into_response()
 }
 
 async fn pipe_http_to_bhttp<A: AsyncWrite + Unpin>(

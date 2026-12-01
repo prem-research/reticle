@@ -1,48 +1,42 @@
 use attestation_server::cors::cors;
-use rocket::{
-    http::{Header, Status},
-    local::blocking::Client,
-    routes,
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode},
+    middleware,
+    routing::{get, options},
 };
+use tower::ServiceExt;
 
-#[rocket::get("/attestation/modules")]
-fn modules() -> &'static str {
-    "modules"
+fn app() -> Router {
+    Router::new()
+        .route("/attestation/modules", get(|| async { "modules" }))
+        .route("/explicit", options(|| async { "explicit options" }))
+        .layer(middleware::from_fn(cors))
 }
 
-#[rocket::options("/explicit")]
-fn explicit_options() -> &'static str {
-    "explicit options"
-}
-
-fn client() -> Client {
-    Client::tracked(
-        rocket::build()
-            .attach(cors().unwrap())
-            .mount("/", routes![modules, explicit_options]),
-    )
-    .unwrap()
-}
-
-#[test]
-fn preflights_support_gateway_and_attestation() {
-    let client = client();
+#[tokio::test]
+async fn preflights_support_gateway_and_attestation() {
     for (path, method, headers) in [
         ("/gateway/", "POST", "content-type"),
         ("/attestation/attest?nonce=00", "GET", "authorization"),
         ("/gateway/", "POST", "content-type, authorization"),
     ] {
-        let response = client
-            .options(path)
-            .header(Header::new("Origin", "https://app.example"))
-            .header(Header::new("Access-Control-Request-Method", method))
-            .header(Header::new("Access-Control-Request-Headers", headers))
-            .dispatch();
-        assert_eq!(response.status(), Status::NoContent);
-        assert_eq!(
-            response.headers().get_one("Access-Control-Allow-Origin"),
-            Some("*")
-        );
+        let response = app()
+            .oneshot(
+                Request::builder()
+                    .method("OPTIONS")
+                    .uri(path)
+                    .header("Origin", "https://app.example")
+                    .header("Access-Control-Request-Method", method)
+                    .header("Access-Control-Request-Headers", headers)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(response.headers()["Access-Control-Allow-Origin"], "*");
         let header_values = |value: &str| {
             value
                 .split(',')
@@ -51,83 +45,108 @@ fn preflights_support_gateway_and_attestation() {
         };
         assert_eq!(
             header_values(
-                response
-                    .headers()
-                    .get_one("Access-Control-Allow-Methods")
+                response.headers()["Access-Control-Allow-Methods"]
+                    .to_str()
                     .unwrap()
             ),
             header_values("GET, POST")
         );
         assert_eq!(
             header_values(
-                response
-                    .headers()
-                    .get_one("Access-Control-Allow-Headers")
+                response.headers()["Access-Control-Allow-Headers"]
+                    .to_str()
                     .unwrap()
             ),
             header_values(headers)
         );
         assert!(
-            response
+            !response
                 .headers()
-                .get_one("Access-Control-Allow-Credentials")
-                .is_none()
+                .contains_key("Access-Control-Allow-Credentials")
         );
-        assert!(response.into_string().unwrap_or_default().is_empty());
-    }
-}
-
-#[test]
-fn preflights_reject_disallowed_methods_and_headers() {
-    let client = client();
-    for (method, headers) in [("DELETE", "content-type"), ("POST", "x-custom")] {
-        let response = client
-            .options("/gateway/")
-            .header(Header::new("Origin", "https://app.example"))
-            .header(Header::new("Access-Control-Request-Method", method))
-            .header(Header::new("Access-Control-Request-Headers", headers))
-            .dispatch();
-        assert_eq!(response.status(), Status::Forbidden);
         assert!(
-            response
+            to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
+async fn preflights_reject_disallowed_methods_and_headers() {
+    for (method, headers) in [("DELETE", "content-type"), ("POST", "x-custom")] {
+        let response = app()
+            .oneshot(
+                Request::builder()
+                    .method("OPTIONS")
+                    .uri("/gateway/")
+                    .header("Origin", "https://app.example")
+                    .header("Access-Control-Request-Method", method)
+                    .header("Access-Control-Request-Headers", headers)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(
+            !response
                 .headers()
-                .get_one("Access-Control-Allow-Origin")
-                .is_none()
+                .contains_key("Access-Control-Allow-Origin")
         );
     }
 }
 
-#[test]
-fn cors_headers_cover_successes_and_errors() {
-    let client = client();
+#[tokio::test]
+async fn cors_headers_cover_successes_and_errors() {
     for (path, status) in [
-        ("/attestation/modules", Status::Ok),
-        ("/missing", Status::NotFound),
+        ("/attestation/modules", StatusCode::OK),
+        ("/missing", StatusCode::NOT_FOUND),
     ] {
-        let response = client
-            .get(path)
-            .header(Header::new("Origin", "https://app.example"))
-            .dispatch();
+        let response = app()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header("Origin", "https://app.example")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(response.status(), status);
-        assert_eq!(
-            response.headers().get_one("Access-Control-Allow-Origin"),
-            Some("*")
-        );
+        assert_eq!(response.headers()["Access-Control-Allow-Origin"], "*");
     }
 }
 
-#[test]
-fn ordinary_options_and_explicit_handlers_are_preserved() {
-    let client = client();
+#[tokio::test]
+async fn ordinary_options_and_explicit_handlers_are_preserved() {
+    let response = app()
+        .oneshot(
+            Request::builder()
+                .method("OPTIONS")
+                .uri("/missing")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let response = app()
+        .oneshot(
+            Request::builder()
+                .method("OPTIONS")
+                .uri("/explicit")
+                .header("Origin", "https://app.example")
+                .header("Access-Control-Request-Method", "POST")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
-        client.options("/missing").dispatch().status(),
-        Status::NotFound
+        to_bytes(response.into_body(), 1024).await.unwrap(),
+        "explicit options"
     );
-    let response = client
-        .options("/explicit")
-        .header(Header::new("Origin", "https://app.example"))
-        .header(Header::new("Access-Control-Request-Method", "POST"))
-        .dispatch();
-    assert_eq!(response.status(), Status::Ok);
-    assert_eq!(response.into_string().as_deref(), Some("explicit options"));
 }

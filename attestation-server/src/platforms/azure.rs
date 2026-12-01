@@ -4,10 +4,6 @@ use std::{
 };
 
 use azure_attest::host::vtpm::AzureTpmCtx;
-use rocket::{
-    Build, Rocket,
-    fairing::{Fairing, Kind},
-};
 
 #[derive(Clone)]
 pub struct TpmDevice {
@@ -47,49 +43,3 @@ impl TpmDevice {
         Ok(ctx)
     }
 }
-
-pub struct AzureFairing {
-    device: TpmDevice,
-}
-
-impl AzureFairing {
-    pub fn new(device: TpmDevice) -> Self {
-        Self { device }
-    }
-}
-
-#[rocket::async_trait]
-impl Fairing for AzureFairing {
-    fn info(&self) -> rocket::fairing::Info {
-        rocket::fairing::Info {
-            name: "Azure TPM Fairing",
-            kind: Kind::Ignite,
-        }
-    }
-
-    async fn on_ignite(&self, rocket: Rocket<Build>) -> Result<Rocket<Build>, Rocket<Build>> {
-        let res_context = self.device.create_context();
-        if let Err(error) = res_context {
-            let device = self.device.tpm_path.as_ref();
-            log::error!("Creating a tpm context with [{device:?}] failed with error: {error}");
-
-            return Err(rocket);
-        }
-
-        Ok(rocket.manage(self.device.clone()))
-    }
-}
-
-// #[rocket::get("/azure?<nonce>")]
-// pub async fn azure_attestation(
-//     nonce: NonceParam<libattest::ByteNonce<32>, 32>,
-//     tpm: &State<TpmDevice>,
-// ) -> ApiJsonResult<AzureQuote> {
-//     let NonceParam(nonce) = nonce;
-//     let nonce = AzureNonce::new(nonce);
-
-//     let tpm = tpm.create_context()?;
-//     let quote = azure_attest::host::azure_attest(tpm, &nonce)?;
-
-//     Ok(quote.into())
-// }

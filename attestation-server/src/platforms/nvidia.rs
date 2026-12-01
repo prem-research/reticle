@@ -7,20 +7,21 @@ use nvidia_attest::nonce::NvidiaNonce;
 use nvidia_attest::types::GpuClaims;
 use nvidia_attest::verifier::NvidiaVerifier;
 use nvml_wrapper::Nvml;
-use rocket::fairing::{Fairing, Info, Kind};
-use rocket::{Build, Rocket};
 
-pub struct NvidiaFairing {
+pub struct NvidiaInitializer {
     handle: SdkHandle,
     nvml: Nvml,
 }
 
-impl NvidiaFairing {
-    pub fn init() -> anyhow::Result<Self> {
+impl NvidiaInitializer {
+    pub async fn initialize() -> anyhow::Result<SdkHandle> {
         let handle = SdkHandle::get_handle()?;
-        let nvml = Nvml::init()?;
-
-        Ok(NvidiaFairing { handle, nvml })
+        let initializer = Self {
+            handle,
+            nvml: Nvml::init()?,
+        };
+        initializer.attest_and_init().await?;
+        Ok(initializer.handle)
     }
 
     async fn attest_and_init(&self) -> anyhow::Result<()> {
@@ -36,9 +37,6 @@ impl NvidiaFairing {
             .build()
             .attest_device(&nvat_nonce)?;
 
-        // NvidiaNonce::
-        // let claims =
-        //     EATToken::parse(attestation.detached_eat.as_str()?)?.verify(&keychain, &nonce)?;
         let quote = EATToken::parse(attestation.detached_eat.as_str()?)?;
         let claims = NvidiaVerifier::new(keychain).verify(&quote, &nonce)?;
 
@@ -71,34 +69,3 @@ impl NvidiaFairing {
         Ok(())
     }
 }
-
-#[rocket::async_trait]
-impl Fairing for NvidiaFairing {
-    fn info(&self) -> rocket::fairing::Info {
-        Info {
-            name: "Nvidia SDK initializer",
-            kind: Kind::Ignite,
-        }
-    }
-
-    async fn on_ignite(&self, rocket: Rocket<Build>) -> Result<Rocket<Build>, Rocket<Build>> {
-        let result = self.attest_and_init().await;
-        if let Err(error) = result {
-            log::error!("Error returned from SDK initialization fairing: {error:?}");
-            return Err(rocket);
-        }
-
-        // if initialization succeeds then attach the sdk handle
-        let rocket = rocket.manage(self.handle.clone());
-
-        Ok(rocket)
-    }
-}
-
-// #[rocket::get("/nvidia?<nonce>")]
-// pub async fn nvidia_attestation(
-//     nonce: NonceParam<libattest::ByteNonce<32>, 32>,
-//     sdk: &State<SdkHandle>,
-// ) -> Result<String, ApiError> {
-//     todo!()
-// }

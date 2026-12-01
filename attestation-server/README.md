@@ -1,6 +1,6 @@
 # Attestation Server
 
-Rocket service providing CPU/GPU attestation and a streaming OHTTP reverse proxy for confidential workloads.
+Axum service providing CPU/GPU attestation and a streaming OHTTP reverse proxy for confidential workloads.
 
 ## Operation
 
@@ -21,9 +21,9 @@ Clients must verify the evidence, bindings, and manifest policy before trusting 
 
 `CvmReport.cpu` is externally tagged as `Sev`, `Tdx` (base64 quote), or `Azr`; `gpu` is `"Absent"` or `{"Nvidia":"<detached EAT>"}`. The manifest contains `podvm_version`, `workload_id`, and `ohttp_key_config: {"key_config":"<base64>"}`. See [`attestation-protocol`](../attestation-protocol/src/report.rs) for evidence schemas.
 
-Handler errors return HTTP 500 with `{"failed":true,"error":"..."}`; Rocket handles request-validation errors separately. Unknown routes return HTTP 404 with `route not found`. No application-level authentication is implemented.
+Handler errors return HTTP 500 with `{"failed":true,"error":"..."}`; invalid or missing nonce query parameters return HTTP 422. Unknown routes return HTTP 404 with `route not found`. No application-level authentication is implemented.
 
-Browser CORS is handled by `rocket_cors` and allows any origin (`*`), GET/POST, and `Content-Type`/`Authorization` headers. Valid unrouted CORS OPTIONS preflights return an empty HTTP 204; disallowed methods or headers return HTTP 403. Cookie credentials are not supported. This applies only to this server; collateral and policy services need their own CORS configuration.
+Browser CORS is handled by Axum middleware and allows any origin (`*`), GET/POST, and `Content-Type`/`Authorization` headers. Valid unrouted CORS OPTIONS preflights return an empty HTTP 204; disallowed methods or headers return HTTP 403. Cookie credentials are not supported. This applies only to this server; collateral and policy services need their own CORS configuration.
 
 ## Configuration
 
@@ -40,8 +40,8 @@ Routes match decrypted request paths on segment boundaries. The matched prefix i
 | Variable | Purpose |
 | --- | --- |
 | `RETICLE_CONFIG` | Gateway configuration path. |
-| `ROCKET_ADDRESS` | Bind address; container sets `0.0.0.0`. |
-| `ROCKET_PORT` | Listening port; default/container value: `8000`. |
+| `RETICLE_ADDRESS` | Bind address; default: `127.0.0.1`. Falls back to `ROCKET_ADDRESS`, which the container sets to `0.0.0.0`. |
+| `RETICLE_PORT` | Listening port; default: `8000`. Falls back to `ROCKET_PORT`, which the container sets to `8000`. |
 | `RUST_LOG` | Application log filter; default: `info`. |
 
 Required PodVM metadata files (fixed paths):
@@ -49,7 +49,7 @@ Required PodVM metadata files (fixed paths):
 - `/run/podvm/os-release`: `KEY=VALUE` lines including `IMAGE_VERSION`.
 - `/run/podvm/initdata.toml`: string fields `algorithm`, `version`, and a `[data]` string map containing `id` (workload ID).
 
-Expose the selected platform's devices with appropriate permissions. TDX additionally requires a working configfs TSM quote provider under `/sys/kernel/config`; the container entrypoint mounts configfs when `/dev/tdx-guest` exists, requiring mount privileges if not already mounted. Azure requires IMDS access and `/dev/tpmrm0` or `/dev/tpm0`. NVIDIA requires its devices, NVML/NVAT runtime libraries, and network access to remote attestation/key services. Missing metadata or platform initialization failures prevent startup.
+Expose the selected platform's devices with appropriate permissions. TDX additionally requires a working configfs TSM quote provider under `/sys/kernel/config`; the container entrypoint mounts configfs when `/dev/tdx-guest` exists, requiring mount privileges if not already mounted. Azure requires IMDS access and `/dev/tpmrm0` or `/dev/tpm0`. NVIDIA requires its devices, NVML/NVAT runtime libraries, and network access to remote attestation/key services. Missing metadata or platform initialization failures prevent startup. SIGINT and SIGTERM stop accepting connections and drain active requests before shutting down the NVIDIA SDK.
 
 ## Run
 
@@ -58,7 +58,7 @@ From the repository root, with platform dependencies and metadata available:
 ```sh
 cargo build --release -p attestation-server
 RETICLE_CONFIG=attestation-server/config.toml \
-  ROCKET_ADDRESS=0.0.0.0 ./target/release/attestation-server
+  RETICLE_ADDRESS=0.0.0.0 ./target/release/attestation-server
 ```
 
 The Dockerfile packages the prebuilt `target/release/attestation-server` and `${SYSROOT}/lib` from the repository-root build context. Mount the configuration and PodVM metadata, pass the required devices/libraries, and set `RETICLE_CONFIG` to the mounted file; the image does not include `config.toml`.
