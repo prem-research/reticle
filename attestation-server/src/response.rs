@@ -1,4 +1,8 @@
-use rocket::{Responder, serde::json::Json};
+use axum::{
+    Json,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -7,9 +11,13 @@ pub struct ErrorInner {
     error: String,
 }
 
-#[derive(Responder)]
-#[response(status = 500, content_type = "json")]
 pub struct ApiError(Json<ErrorInner>);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (StatusCode::INTERNAL_SERVER_ERROR, self.0).into_response()
+    }
+}
 
 impl From<anyhow::Error> for ApiError {
     fn from(value: anyhow::Error) -> Self {
@@ -28,5 +36,3 @@ pub fn ok<T>(ok: T) -> ApiJsonResult<T> {
 
 pub type ApiJsonResult<T> = Result<Json<T>, ApiError>;
 pub type ApiResult<T> = Result<T, ApiError>;
-
-// impl<T: std::error::Error> From<T> {}

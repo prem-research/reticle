@@ -19,7 +19,7 @@ RUN apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/* \
     && chmod +x /entrypoint.sh
 
-ENV ROCKET_ENV=prod
+# Keep legacy defaults so existing container environment overrides still work.
 ENV ROCKET_ADDRESS=0.0.0.0
 ENV ROCKET_PORT=8000
 ENV LD_LIBRARY_PATH=/sysroot/lib
