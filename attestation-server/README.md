@@ -35,7 +35,7 @@ path = "/api"
 forward_to = "http://127.0.0.1:8080"
 ```
 
-Routes match decrypted request paths on segment boundaries. The matched prefix is replaced with the backend URL's path, preserving the request query: `/api/v1?q=x` becomes `http://127.0.0.1:8080/v1?q=x`. The configured backend determines the host, not the encapsulated authority. Redirects are not followed; hop-by-hop headers are stripped and request trailers are unsupported. Use `[gateway]` with `routes = []` if no forwarding routes are needed.
+Routes match decrypted request paths on segment boundaries. The matched prefix is replaced with the backend URL's path, preserving the request query: `/api/v1?q=x` becomes `http://127.0.0.1:8080/v1?q=x`. The configured backend determines the host, not the encapsulated authority. Redirects are not followed; hop-by-hop headers are stripped and request and response trailers are forwarded inside the encrypted BHTTP message. Request trailer names must be declared in the `Trailer` header before streaming begins (required by the HTTP/1 backend transport); undeclared or forbidden fields fail the request. Trailer fields are limited to 64 KiB in total name/value bytes. The Reticle client does not yet expose trailers. Use `[gateway]` with `routes = []` if no forwarding routes are needed.
 
 | Variable | Purpose |
 | --- | --- |

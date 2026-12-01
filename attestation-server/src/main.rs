@@ -42,15 +42,19 @@ async fn main() -> anyhow::Result<()> {
             .with_context(|| format!("failed to read configuration {config_path:?}"))?,
     )
     .context("failed to parse configuration")?;
+
     let reverse_proxy = config.gateway.build()?;
     let address: IpAddr = bind_setting("RETICLE_ADDRESS", "ROCKET_ADDRESS", "127.0.0.1")
         .parse()
         .context("invalid server bind address")?;
+
     let port: u16 = bind_setting("RETICLE_PORT", "ROCKET_PORT", "8000")
         .parse()
         .context("invalid server port")?;
 
+    // generate ohttp server ephermal key
     let ohttp_server = ohttp::generate_key_server();
+
     let modules = ModuleDetector.detect()?;
     let manifest = metadata::fetch_claims(ohttp_server.config())?;
     let cpu = match modules.cpu() {

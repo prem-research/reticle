@@ -185,3 +185,101 @@ async fn streams_response_before_backend_finishes() {
 async fn release(State(release): State<Arc<Notify>>) {
     release.notify_one();
 }
+
+// Exercise trailers independently of the Reticle client, which currently drops them.
+#[tokio::test]
+async fn forwards_ohttp_trailers() {
+    use axum::http::HeaderMap;
+    use futures::io::{AsyncReadExt, AsyncWriteExt};
+    use http_body::Frame;
+    use http_body_util::{BodyExt, StreamBody};
+
+    async fn trailers(body: Body) -> axum::response::Response {
+        let collected = body.collect().await.unwrap();
+        let trailers = collected.trailers().unwrap().clone();
+        assert_eq!(trailers["x-checksum"], "request-checksum, second-checksum");
+        let bytes = collected.to_bytes();
+        let mut response_trailers = HeaderMap::new();
+        response_trailers.insert("x-checksum", "response-checksum".parse().unwrap());
+        let frames = futures::stream::iter([
+            Ok::<_, std::io::Error>(Frame::data(bytes)),
+            Ok(Frame::trailers(response_trailers)),
+        ]);
+        axum::http::Response::builder()
+            .header("trailer", "x-checksum")
+            .body(Body::new(StreamBody::new(frames)))
+            .unwrap()
+    }
+
+    tokio::time::timeout(TIMEOUT, async {
+        let backend = launch(Router::new().route("/", post(trailers))).await;
+        let proxy: ohttp::ReverseProxyConfig = serde_json::from_value(serde_json::json!({
+            "routes": [{"path": "/", "forward_to": backend.url}]
+        }))
+        .unwrap();
+        let server = ohttp::generate_key_server();
+        let config = server.config().clone();
+        let gateway = launch(ohttp::router(ohttp::GatewayState {
+            reverse_proxy: proxy.build().unwrap(),
+            server,
+            manifest: PodManifest {
+                podvm_version: "test".into(),
+                workload_id: "trailers".into(),
+                ohttp_key_config: None,
+            },
+        }))
+        .await;
+        for content in [b"hello".as_slice(), b"".as_slice()] {
+            let mut message = bhttp::Message::request(
+                b"POST".to_vec(),
+                b"http".to_vec(),
+                b"unused.invalid".to_vec(),
+                b"/".to_vec(),
+            );
+            message.put_header("trailer", "x-checksum");
+            message.put_trailer("x-checksum", "request-checksum");
+            message.put_trailer("x-checksum", "second-checksum");
+            message.write_content(content);
+            let mut plaintext = Vec::new();
+            message
+                .write_bhttp(bhttp::Mode::IndeterminateLength, &mut plaintext)
+                .unwrap();
+            let mut ciphertext = Vec::new();
+            let mut encryptor = ::ohttp::ClientRequest::from_config(&mut config.clone())
+                .unwrap()
+                .encapsulate_stream(&mut ciphertext)
+                .unwrap();
+            encryptor.write_all(&plaintext).await.unwrap();
+            encryptor.close().await.unwrap();
+            // Response keys are independent of the request output buffer.
+            let (response_tx, response_rx) = futures::channel::oneshot::channel::<Vec<u8>>();
+            use futures::TryStreamExt;
+            let input =
+                futures::stream::once(async { response_rx.await.map_err(std::io::Error::other) })
+                    .into_async_read();
+            let mut decryptor = encryptor.response(Box::pin(input)).unwrap();
+            drop(encryptor);
+            let response = reqwest::Client::new()
+                .post(gateway.url.join("gateway").unwrap())
+                .body(ciphertext)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            response_tx
+                .send(response.bytes().await.unwrap().to_vec())
+                .unwrap();
+            let mut decoded = Vec::new();
+            decryptor.read_to_end(&mut decoded).await.unwrap();
+            let message = bhttp::Message::read_bhttp(&mut std::io::Cursor::new(decoded)).unwrap();
+            assert_eq!(message.content(), content);
+            let fields: Vec<_> = message.trailer().iter().collect();
+            assert_eq!(fields.len(), 1);
+            assert_eq!(fields[0].name(), b"x-checksum");
+            assert_eq!(fields[0].value(), b"response-checksum");
+        }
+    })
+    .await
+    .expect("trailer forwarding timed out");
+}
