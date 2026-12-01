@@ -1,9 +1,10 @@
-use std::net::IpAddr;
+use std::{mem::DropGuard, net::IpAddr};
 
 use anyhow::{Context, bail};
 use attestation_protocol::modules::{CpuModule, GpuModule};
 use attestation_server::{cors::cors, ohttp};
 use axum::{Router, http::StatusCode, middleware};
+use config::{Config, Environment, File};
 use log::LevelFilter;
 use serde::Deserialize;
 use sev::firmware::guest::Firmware;
@@ -25,8 +26,27 @@ use crate::{
 };
 
 #[derive(Deserialize)]
-struct Config {
+struct ServerConfig {
+    address: IpAddr,
+    port: u16,
     gateway: ohttp::ReverseProxyConfig,
+}
+
+impl ServerConfig {
+    pub fn load() -> anyhow::Result<Self> {
+        let config = Config::builder()
+            .add_source(File::with_name("config.toml"))
+            .add_source(
+                Environment::with_prefix("RETICLE")
+                    .prefix_separator("_")
+                    .separator("__")
+                    .try_parsing(true),
+            )
+            .build()?
+            .try_deserialize()?;
+
+        Ok(config)
+    }
 }
 
 #[tokio::main]
@@ -36,27 +56,16 @@ async fn main() -> anyhow::Result<()> {
         .parse_default_env()
         .init();
 
-    let config_path = std::env::var_os("RETICLE_CONFIG").unwrap_or_else(|| "./config.toml".into());
-    let config: Config = toml::from_str(
-        &std::fs::read_to_string(&config_path)
-            .with_context(|| format!("failed to read configuration {config_path:?}"))?,
-    )
-    .context("failed to parse configuration")?;
-
-    let reverse_proxy = config.gateway.build()?;
-    let address: IpAddr = bind_setting("RETICLE_ADDRESS", "ROCKET_ADDRESS", "127.0.0.1")
-        .parse()
-        .context("invalid server bind address")?;
-
-    let port: u16 = bind_setting("RETICLE_PORT", "ROCKET_PORT", "8000")
-        .parse()
-        .context("invalid server port")?;
+    let config = ServerConfig::load().context("failed loading server configuration")?;
+    let listen_address = (config.address, config.port);
 
     // generate ohttp server ephermal key
     let ohttp_server = ohttp::generate_key_server();
 
     let modules = ModuleDetector.detect()?;
     let manifest = metadata::fetch_claims(ohttp_server.config())?;
+
+    // fetch the correct guest tee module for the cpu
     let cpu = match modules.cpu() {
         CpuModule::Sev => CpuAttestation::Sev(Mutex::new(
             Firmware::open().context("failed to open sev-snp firmware")?,
@@ -70,11 +79,21 @@ async fn main() -> anyhow::Result<()> {
         }
         _ => bail!("cpu module not yet supported by attestation-server"),
     };
+
+    // if nvidia gpu is required, initialize
+    // and produce an nvidia sdk handle
     let gpu = match modules.gpu() {
         Some(GpuModule::Nvidia) => Some(NvidiaInitializer::initialize().await?),
         Some(_) => bail!("gpu module not yet supported by attestation-server"),
         None => None,
     };
+
+    // dropguard for correctly shutting down the sdk when the server stops
+    let gpu = DropGuard::new(gpu, |gpu| {
+        if let Some(gpu) = gpu {
+            gpu.shutdown();
+        }
+    });
 
     let app = Router::new()
         .merge(platforms::attest::router(AttestationState {
@@ -84,35 +103,22 @@ async fn main() -> anyhow::Result<()> {
             gpu: gpu.clone(),
         }))
         .merge(ohttp::router(ohttp::GatewayState {
-            reverse_proxy,
+            reverse_proxy: config.gateway.build()?,
             server: ohttp_server,
             manifest,
         }))
         .fallback(|| async { (StatusCode::NOT_FOUND, "route not found") })
         .layer(middleware::from_fn(cors));
 
-    let result = async {
-        let listener = TcpListener::bind((address, port))
-            .await
-            .context("failed to bind HTTP listener")?;
-        log::info!("Listening on {}", listener.local_addr()?);
-        axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown_signal())
-            .await
-            .context("HTTP server failed")
-    }
-    .await;
+    let listener = TcpListener::bind(listen_address)
+        .await
+        .context("failed to bind HTTP listener")?;
+    log::info!("Listening on {}", listener.local_addr()?);
 
-    if let Some(sdk) = gpu {
-        sdk.shutdown();
-    }
-    result
-}
-
-fn bind_setting(name: &str, legacy_name: &str, default: &str) -> String {
-    std::env::var(name)
-        .or_else(|_| std::env::var(legacy_name))
-        .unwrap_or_else(|_| default.to_owned())
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .context("HTTP server failed")
 }
 
 async fn shutdown_signal() {

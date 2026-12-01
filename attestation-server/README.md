@@ -27,15 +27,36 @@ Browser CORS is handled by Axum middleware and allows any origin (`*`), GET/POST
 
 ## Configuration
 
-`RETICLE_CONFIG` selects the required TOML file; default: `./config.toml`, relative to the working directory.
+The server loads `./config.toml` relative to its working directory, then applies `RETICLE_` environment overrides. The file is required even when environment variables supply configuration values. `RETICLE_CONFIG` does not select a different path.
+
+A minimal configuration with one forwarding route:
 
 ```toml
+address = "127.0.0.1"
+port = 8000
+
 [[gateway.routes]]
 path = "/api"
 forward_to = "http://127.0.0.1:8080"
 ```
 
+`address` (an IPv4 or IPv6 address), `port` (an unsigned 16-bit integer), and `gateway.routes` are required in the merged configuration. There are no built-in defaults for the address or port; the values above are examples. Keep `address` and `port` before any TOML table declarations. Missing required fields or invalid types prevent startup. `gateway.headers` and its individual allowlists are optional and default to empty.
+
 Routes match decrypted request paths on segment boundaries. The matched prefix is replaced with the backend URL's path, preserving the request query: `/api/v1?q=x` becomes `http://127.0.0.1:8080/v1?q=x`. The configured backend determines the host, not the encapsulated authority. Redirects are not followed; hop-by-hop headers are stripped and request and response trailers are forwarded inside the encrypted BHTTP message. Request trailer names must be declared in the `Trailer` header before streaming begins (required by the HTTP/1 backend transport); undeclared or forbidden fields fail the request. Trailer fields are limited to 64 KiB in total name/value bytes. The Reticle client does not yet expose trailers. Use `[gateway]` with `routes = []` if no forwarding routes are needed.
+
+### Environment overrides
+
+Environment values take precedence over matching TOML values without modifying the file. The loader removes the `RETICLE_` prefix, lowercases the key, and treats double underscores (`__`) as nested field separators. Single underscores remain part of a field name; for example, `RETICLE_GATEWAY__HEADERS__RESPONSE_TRAILERS` maps to `gateway.headers.response_trailers`.
+
+Values are parsed as booleans, integers, or floating-point numbers when possible, and otherwise remain strings. JSON/TOML arrays and comma-separated lists are not parsed from environment values, so configure route arrays and header allowlists in `config.toml`; setting the example nested variable to a list string would fail deserialization. Empty environment values are not ignored.
+
+| Variable | Purpose |
+| --- | --- |
+| `RETICLE_ADDRESS` | Overrides the top-level `address`, e.g. `0.0.0.0`. |
+| `RETICLE_PORT` | Overrides the top-level `port`, e.g. `9000`. |
+| `RUST_LOG` | Application log filter; default: `info`. Handled separately from `config.toml`. |
+
+`ROCKET_ADDRESS` and `ROCKET_PORT` are no longer used, including the legacy values still set by the Dockerfile. Set the bind address and port in `config.toml` or through the corresponding `RETICLE_` variables.
 
 ### Forwarding fields across the encryption boundary
 
@@ -54,13 +75,6 @@ Lists default to empty, names are case-insensitive, absent fields are ignored, a
 
 Use a client that exposes HTTP body trailer frames, advertise `TE: trailers` for HTTP/1.1, and consume the complete response body before reading trailers. The gateway supplies the outer `Trailer` declaration and does not buffer the complete response or promote trailers into initial headers. In Rust, convert a `reqwest::Response` into `http::Response<reqwest::Body>` and use `http_body_util::BodyExt::frame()` to inspect data and trailer frames. Convenience methods such as `bytes()` discard trailers. Browser Fetch and the Reticle client do not expose these trailers; CORS behavior is unchanged.
 
-| Variable | Purpose |
-| --- | --- |
-| `RETICLE_CONFIG` | Gateway configuration path. |
-| `RETICLE_ADDRESS` | Bind address; default: `127.0.0.1`. Falls back to `ROCKET_ADDRESS`, which the container sets to `0.0.0.0`. |
-| `RETICLE_PORT` | Listening port; default: `8000`. Falls back to `ROCKET_PORT`, which the container sets to `8000`. |
-| `RUST_LOG` | Application log filter; default: `info`. |
-
 Required PodVM metadata files (fixed paths):
 
 - `/run/podvm/os-release`: `KEY=VALUE` lines including `IMAGE_VERSION`.
@@ -70,12 +84,12 @@ Expose the selected platform's devices with appropriate permissions. TDX additio
 
 ## Run
 
-From the repository root, with platform dependencies and metadata available:
+Save the configuration above as `attestation-server/config.toml`. From the repository root, with platform dependencies and metadata available:
 
 ```sh
 cargo build --release -p attestation-server
-RETICLE_CONFIG=attestation-server/config.toml \
-  RETICLE_ADDRESS=0.0.0.0 ./target/release/attestation-server
+cd attestation-server
+RETICLE_ADDRESS=0.0.0.0 RETICLE_PORT=8000 ../target/release/attestation-server
 ```
 
-The Dockerfile packages the prebuilt `target/release/attestation-server` and `${SYSROOT}/lib` from the repository-root build context. Mount the configuration and PodVM metadata, pass the required devices/libraries, and set `RETICLE_CONFIG` to the mounted file; the image does not include `config.toml`.
+The Dockerfile packages the prebuilt `target/release/attestation-server` and `${SYSROOT}/lib` from the repository-root build context. Its working directory is `/app`, so mount the configuration at `/app/config.toml` (for example, `--mount type=bind,src=/absolute/path/config.toml,dst=/app/config.toml,readonly`). The image does not include `config.toml`. Mount the PodVM metadata and pass the required devices/libraries. Set `address = "0.0.0.0"` in the file or pass `-e RETICLE_ADDRESS=0.0.0.0` to listen on all IPv4 interfaces; configure `port = 8000` or pass `-e RETICLE_PORT=8000` to match the image's exposed port.

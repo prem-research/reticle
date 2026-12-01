@@ -43,6 +43,7 @@ ohttp = { version = "0.8.0", default-features = false, features = [
 url = { version = "2", features = ["serde"] }
 bhttp = { version = "0.8.0", features = ["http", "stream"] }
 futures = "0.3.34"
+config = { version = "0.15.27", default-features = false, features = ["toml"] }
 
 [dev-dependencies]
 reticle = { path = "../reticle" }
