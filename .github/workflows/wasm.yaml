@@ -181,6 +181,7 @@ jobs:
                   cd reticle
                   PKG_NAME=$(jq -r .name pkg/package.json | cut -d'/' -f2- | sed 's/\-/_/g')
 
+                  grep -q 'function verify_tdx_node(' "pkg-node/${PKG_NAME}.d.ts"
                   # Merge nodejs & browser packages
                   cp "pkg-node/${PKG_NAME}.js" "pkg/${PKG_NAME}_main.cjs"
                   jq ".files += ([\"${PKG_NAME}_bg.js\", \"${PKG_NAME}_main.cjs\"] - .files) | \
@@ -207,18 +208,20 @@ jobs:
                   node-version: "24"
             - name: fix package.json
               run: mv reticle/pkg/package.json reticle/pkg/package.json.tmpl
-            - name: Check raw TDX verifier package exports
-              working-directory: reticle
-              run: |
-                  grep -q 'function verify_tdx_node(' pkg/reticle.d.ts
-                  grep -q 'function verify_tdx_node(' pkg-node/reticle.d.ts
-                  node -e 'if (typeof require("./pkg/reticle_main.cjs").verify_tdx_node !== "function") process.exit(1)'
-            - name: Pack branch build
-              if: github.ref_type == 'branch' && github.ref_name != 'main'
+            - name: Pack and test the npm release candidate
+              id: candidate
               working-directory: reticle/pkg
               run: |
+                  set -eu
                   jq '.name = "@premai/reticle"' package.json.tmpl > package.json
-                  npm pack --pack-destination "$GITHUB_WORKSPACE"
+                  archive=$(npm pack --silent --pack-destination "$GITHUB_WORKSPACE")
+                  echo "archive=$archive" >> "$GITHUB_OUTPUT"
+                  consumer=$(mktemp -d)
+                  cd "$consumer"
+                  npm install --ignore-scripts --offline --no-audit --no-fund "$GITHUB_WORKSPACE/$archive"
+                  grep -q 'function verify_tdx_node(' node_modules/@premai/reticle/reticle.d.ts
+                  node -e 'if (typeof require("@premai/reticle").verify_tdx_node !== "function") process.exit(1)'
+                  node --experimental-wasm-modules --conditions=browser --input-type=module -e 'import { verify_tdx_node } from "@premai/reticle"; if (typeof verify_tdx_node !== "function") process.exit(1)'
             - name: Upload branch package
               if: github.ref_type == 'branch' && github.ref_name != 'main'
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -253,7 +256,7 @@ jobs:
                   rm .npmrc || true
                   npm config set @premai:registry https://registry.npmjs.org -L project
                   jq --arg name "@premai/`jq -r '.name' package.json.tmpl`" '.name = $name' package.json.tmpl > package.json
-                  NPM_CONFIG_PROVENANCE=false npm publish --access public
+                  NPM_CONFIG_PROVENANCE=false npm publish "$GITHUB_WORKSPACE/${{ steps.candidate.outputs.archive }}" --access public
 
     attestation-server:
         name: Build attestation-server docker container
