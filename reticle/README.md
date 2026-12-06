@@ -92,6 +92,24 @@ Returned by `client.attest()`.
 - `.cpu()` → `ResponseHeaders | undefined`
 - `.gpu()` → `ResponseHeaders | undefined`
 
+### `AttestedHttp`
+
+Use `new_with_gateway_headers` to set headers on every outer POST to the OHTTP gateway. The gateway can read these headers. Headers passed to the Fetch call are encrypted with the inner request.
+
+```typescript
+import { AttestedHttp } from "@premai/reticle";
+
+const tunnel = AttestedHttp.new_with_gateway_headers(
+  result,
+  new Headers({ Authorization: `Bearer ${gatewayToken}` }),
+);
+const response = await tunnel.fetch_client()(new Request(backendUrl), {
+  headers: { Authorization: `Bearer ${backendToken}` },
+});
+```
+
+The client sets the outer `Content-Type` and `Accept` to the OHTTP media types. For cross-origin browser requests, the gateway's CORS policy must allow the supplied header names.
+
 ### `QueryParams`
 
 Pass custom query parameters to the attestation server. The `nonce` key is reserved and will throw if used.

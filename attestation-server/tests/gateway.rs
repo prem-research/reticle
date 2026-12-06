@@ -5,7 +5,9 @@ use attestation_server::ohttp;
 use axum::{
     Router,
     body::Body,
-    extract::{Path, Query, State},
+    extract::{Path, Query, Request, State},
+    http::{HeaderMap, HeaderValue, header},
+    middleware::{self, Next},
     routing::{get, post},
 };
 use reqwest::{Method, StatusCode, Url};
@@ -42,8 +44,12 @@ async fn launch(app: Router) -> Server {
 async fn echo(
     Path(path): Path<String>,
     Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
     body: String,
 ) -> (StatusCode, String) {
+    assert_eq!(headers["x-gateway-id"], "outer-id");
+    assert_eq!(headers[header::AUTHORIZATION], "Bearer backend");
+    assert!(!headers.contains_key("x-gateway-only"));
     (
         StatusCode::ACCEPTED,
         format!("{path}?{}\n{body}", query["query"]),
@@ -68,7 +74,7 @@ async fn stream(State(release): State<Arc<Notify>>) -> Body {
     Body::from_stream(chunks)
 }
 
-async fn setup(gateway_path: &str) -> (Server, Server, AttestedHttp) {
+async fn setup(gateway_path: &str, gateway_headers: HeaderMap) -> (Server, Server, AttestedHttp) {
     let backend = launch(
         Router::new()
             .route("/upstream/{*path}", post(echo))
@@ -78,7 +84,8 @@ async fn setup(gateway_path: &str) -> (Server, Server, AttestedHttp) {
     )
     .await;
     let proxy: ohttp::ReverseProxyConfig = serde_json::from_value(serde_json::json!({
-        "routes": [{"path": "/api", "forward_to": backend.url.join("upstream").unwrap()}]
+        "routes": [{"path": "/api", "forward_to": backend.url.join("upstream").unwrap()}],
+        "headers": {"request": ["x-gateway-id"]},
     }))
     .unwrap();
     let key_server = ohttp::generate_key_server();
@@ -89,11 +96,27 @@ async fn setup(gateway_path: &str) -> (Server, Server, AttestedHttp) {
             key_config: key_server.config().clone(),
         }),
     };
-    let gateway = launch(ohttp::router(ohttp::GatewayState {
-        reverse_proxy: proxy.build().unwrap(),
-        server: key_server,
-        manifest,
-    }))
+    let gateway = launch(
+        ohttp::router(ohttp::GatewayState {
+            reverse_proxy: proxy.build().unwrap(),
+            server: key_server,
+            manifest,
+        })
+        .layer(middleware::from_fn(
+            |request: Request, next: Next| async move {
+                if request.method() == Method::POST {
+                    let headers = request.headers();
+                    assert_eq!(headers[header::CONTENT_TYPE], "message/ohttp-chunked-req");
+                    assert_eq!(headers[header::ACCEPT], "message/ohttp-chunked-res");
+                    if headers.contains_key("x-gateway-id") {
+                        assert_eq!(headers[header::AUTHORIZATION], "Bearer gateway");
+                        assert_eq!(headers["x-gateway-only"], "visible at gateway");
+                    }
+                }
+                next.run(request).await
+            },
+        )),
+    )
     .await;
 
     let key = reqwest::Client::new()
@@ -108,14 +131,31 @@ async fn setup(gateway_path: &str) -> (Server, Server, AttestedHttp) {
         .await
         .unwrap()
         .expect("gateway must expose its public key");
-    let client = AttestedHttp::new_insecure(gateway.url.join(gateway_path).unwrap(), &key).unwrap();
+    let client = AttestedHttp::new_insecure_with_gateway_headers(
+        gateway.url.join(gateway_path).unwrap(),
+        &key,
+        gateway_headers,
+    )
+    .unwrap();
     (backend, gateway, client)
 }
 
 #[tokio::test]
 async fn forwards_requests_to_mock_backend() {
     tokio::time::timeout(TIMEOUT, async {
-        let (_backend, _gateway, client) = setup("gateway").await;
+        let mut headers = HeaderMap::new();
+        headers.insert("x-gateway-id", HeaderValue::from_static("outer-id"));
+        headers.insert(
+            "x-gateway-only",
+            HeaderValue::from_static("visible at gateway"),
+        );
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer gateway"),
+        );
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+        headers.insert(header::ACCEPT, HeaderValue::from_static("text/plain"));
+        let (_backend, _gateway, client) = setup("gateway", headers).await;
         for body in ["first request", "second request"] {
             // This host must never be contacted: only the configured backend is used.
             let request = client
@@ -124,6 +164,7 @@ async fn forwards_requests_to_mock_backend() {
                     Url::parse("http://unused.invalid/api/nested/echo?query=hello%20world")
                         .unwrap(),
                 )
+                .header(header::AUTHORIZATION, "Bearer backend")
                 .body(body)
                 .build()
                 .unwrap();
@@ -146,7 +187,7 @@ async fn forwards_requests_to_mock_backend() {
 #[tokio::test]
 async fn streams_response_before_backend_finishes() {
     tokio::time::timeout(TIMEOUT, async {
-        let (backend, _gateway, client) = setup("gateway/").await;
+        let (backend, _gateway, client) = setup("gateway/", HeaderMap::new()).await;
         let mut response = client
             .request(
                 Method::GET,
@@ -189,7 +230,6 @@ async fn release(State(release): State<Arc<Notify>>) {
 // Exercise trailers independently of the Reticle client, which currently drops them.
 #[tokio::test]
 async fn forwards_ohttp_trailers() {
-    use axum::http::HeaderMap;
     use futures::io::{AsyncReadExt, AsyncWriteExt};
     use http_body::Frame;
     use http_body_util::{BodyExt, StreamBody};

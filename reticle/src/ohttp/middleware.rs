@@ -1,33 +1,50 @@
 //! Shared OHTTP middleware and per-request encryption state.
 
-use std::io;
+use std::{fmt, io};
 
 use futures::{
     TryStreamExt,
     channel::{mpsc, oneshot},
     stream,
 };
-use http::{HeaderMap, Method, StatusCode, header};
+use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use reqwest::Url;
 
 use super::body::{ChannelWriter, driven_stream};
 use super::codec::{decode_response, invalid, request_head, upload};
 use super::{ByteStream, HttpRequest, HttpResponse, Reader};
 
-pub(super) const REQUEST_TYPE: &str = "message/ohttp-chunked-req";
-pub(super) const RESPONSE_TYPE: &str = "message/ohttp-chunked-res";
+const REQUEST_TYPE: &str = "message/ohttp-chunked-req";
+const RESPONSE_TYPE: &str = "message/ohttp-chunked-res";
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(super) struct OhttpMiddleware {
     endpoint: Url,
     key_config: ohttp::KeyConfig,
+    gateway_headers: HeaderMap,
+}
+
+impl fmt::Debug for OhttpMiddleware {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OhttpMiddleware")
+            .field("endpoint", &self.endpoint)
+            .field("key_config", &self.key_config)
+            .finish_non_exhaustive()
+    }
 }
 
 impl OhttpMiddleware {
-    pub(super) fn new(endpoint: Url, key_config: ohttp::KeyConfig) -> Self {
+    pub(super) fn new(
+        endpoint: Url,
+        key_config: ohttp::KeyConfig,
+        mut gateway_headers: HeaderMap,
+    ) -> Self {
+        gateway_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(REQUEST_TYPE));
+        gateway_headers.insert(header::ACCEPT, HeaderValue::from_static(RESPONSE_TYPE));
         Self {
             endpoint,
             key_config,
+            gateway_headers,
         }
     }
 
@@ -37,7 +54,7 @@ impl OhttpMiddleware {
         send: F,
     ) -> io::Result<HttpResponse>
     where
-        F: FnOnce(Url, ByteStream) -> Fut,
+        F: FnOnce(Url, HeaderMap, ByteStream) -> Fut,
         Fut: std::future::Future<Output = io::Result<HttpResponse>>,
     {
         let Exchange { body, response } = Exchange::new(
@@ -48,7 +65,7 @@ impl OhttpMiddleware {
             self.key_config.clone(),
         )?;
 
-        let outer = send(self.endpoint.clone(), body).await?;
+        let outer = send(self.endpoint.clone(), self.gateway_headers.clone(), body).await?;
         response
             .decode(outer.status, &outer.headers, outer.body)
             .await

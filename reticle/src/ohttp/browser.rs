@@ -1,24 +1,26 @@
 //! Streaming Fetch transport and browser stream lifecycle management.
 
-use std::{io, pin::Pin};
+use std::{io, pin::Pin, rc::Rc};
 
 use bytes::Bytes;
-use futures::{Stream, StreamExt, TryStreamExt, io::AsyncRead, stream};
-use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
-use reqwest::Url;
-
-use super::codec::invalid;
-use super::middleware::{OhttpMiddleware, REQUEST_TYPE, RESPONSE_TYPE};
-use super::{HttpRequest, HttpResponse};
-
 use futures::{
+    Stream, StreamExt, TryStreamExt,
     future::{AbortHandle, Abortable},
+    io::AsyncRead,
     lock::Mutex,
+    stream,
 };
-use std::rc::Rc;
-use wasm_bindgen::{JsCast, prelude::*};
+use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use libattest::error::Context;
+use reqwest::Url;
+use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
 use web_sys::js_sys::{self, Array, Promise, Uint8Array};
+
+use super::codec::invalid;
+use super::middleware::OhttpMiddleware;
+use super::{AttestedHttp, HttpRequest, HttpResponse};
+use crate::AttestResult;
 
 pub(super) type ByteStream = Pin<Box<dyn Stream<Item = io::Result<Bytes>>>>;
 pub(super) type Reader = Pin<Box<dyn AsyncRead>>;
@@ -27,6 +29,8 @@ pub(super) type Producer = futures::future::LocalBoxFuture<'static, io::Result<(
 // Rust owns framing and crypto; JavaScript only bridges browser IO.
 #[wasm_bindgen(module = "/src/ohttp/browser.js")]
 extern "C" {
+    #[wasm_bindgen(js_name = ohttpFetchClient)]
+    fn fetch_client(client: AttestedHttp) -> js_sys::Function;
     #[wasm_bindgen(catch, js_name = ohttpReadable)]
     fn readable(source: OhttpByteSource) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = ohttpFetch)]
@@ -34,8 +38,7 @@ extern "C" {
         url: &str,
         body: &JsValue,
         request: &web_sys::Request,
-        request_type: &str,
-        response_type: &str,
+        headers: &Array,
         streaming_uploads: bool,
     ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(js_name = ohttpFetchPromise)]
@@ -65,10 +68,35 @@ extern "C" {
 pub use web_sys::{Request, Response};
 pub type RequestBuilder = io::Result<Request>;
 
+#[wasm_bindgen]
+impl AttestedHttp {
+    /// Sets headers on every outer gateway POST. The client sets the OHTTP media types.
+    #[wasm_bindgen(js_name = new_with_gateway_headers)]
+    pub fn from_browser_headers(
+        attestation: &AttestResult,
+        headers: &web_sys::Headers,
+    ) -> libattest::Result<Self> {
+        let headers = read_headers(headers).context("invalid OHTTP gateway headers")?;
+        Self::new_with_gateway_headers(attestation, headers)
+    }
+
+    /// Enables streaming uploads. Requires streaming Fetch support and HTTP/2 or HTTP/3.
+    /// A failed upload is attempted only once because replaying a POST can duplicate side effects.
+    pub fn with_streaming_uploads(mut self) -> Self {
+        self.provider.streaming_uploads = true;
+        self
+    }
+
+    /// Returns a Fetch function that uses this tunnel.
+    pub fn fetch_client(&self) -> js_sys::Function {
+        fetch_client(self.clone())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Provider {
     middleware: OhttpMiddleware,
-    pub(super) streaming_uploads: bool,
+    streaming_uploads: bool,
 }
 
 impl Provider {
@@ -91,8 +119,8 @@ impl Provider {
         let method = logical.method.clone();
         let decoded = self
             .middleware
-            .handle(logical, |endpoint, body| {
-                send(endpoint, body, &request, self.streaming_uploads)
+            .handle(logical, |endpoint, headers, body| {
+                send(endpoint, headers, body, &request, self.streaming_uploads)
             })
             .await
             .map_err(wrap)?;
@@ -111,6 +139,7 @@ fn prepare_request(request: &Request) -> io::Result<HttpRequest> {
 
 async fn send(
     endpoint: Url,
+    headers: HeaderMap,
     body: ByteStream,
     request: &Request,
     streaming_uploads: bool,
@@ -120,8 +149,7 @@ async fn send(
         endpoint.as_str(),
         &body,
         request,
-        REQUEST_TYPE,
-        RESPONSE_TYPE,
+        &header_pairs(&headers),
         streaming_uploads,
     )
     .map_err(|error| {
@@ -145,19 +173,7 @@ async fn send(
 }
 
 async fn finish_response(mut decoded: HttpResponse, method: Method) -> io::Result<Response> {
-    let headers = Array::new();
-    for (name, value) in &decoded.headers {
-        let pair = Array::new();
-        pair.push(&JsValue::from_str(name.as_str()));
-        // Fetch header strings are ByteStrings, not UTF-8 strings.
-        let value: String = value
-            .as_bytes()
-            .iter()
-            .map(|&byte| char::from(byte))
-            .collect();
-        pair.push(&JsValue::from_str(&value));
-        headers.push(&pair);
-    }
+    let headers = header_pairs(&decoded.headers);
     let body = if method == Method::HEAD || matches!(decoded.status.as_u16(), 204 | 205 | 304) {
         // Browser Response rejects bodies for these statuses. Authenticate
         // the empty body before constructing the corresponding response.
@@ -215,6 +231,23 @@ fn body_stream(body: JsValue, fetch: Option<FetchGuard>) -> io::Result<ByteStrea
             .map_err(|_| invalid("Fetch body must contain Uint8Array chunks"))?;
         Ok(Some((Bytes::from(bytes.to_vec()), reader)))
     })))
+}
+
+fn header_pairs(headers: &HeaderMap) -> Array {
+    let pairs = Array::new();
+    for (name, value) in headers {
+        let pair = Array::new();
+        pair.push(&JsValue::from_str(name.as_str()));
+        // Fetch header strings are ByteStrings, not UTF-8 strings.
+        let value: String = value
+            .as_bytes()
+            .iter()
+            .map(|&byte| char::from(byte))
+            .collect();
+        pair.push(&JsValue::from_str(&value));
+        pairs.push(&pair);
+    }
+    pairs
 }
 
 fn read_headers(headers: &web_sys::Headers) -> io::Result<HeaderMap> {

@@ -4,17 +4,17 @@ use std::{io, pin::Pin};
 
 use bytes::Bytes;
 use futures::{Stream, TryStreamExt, io::AsyncRead};
-use http::{HeaderValue, Method, header};
+use http::{HeaderMap, Method};
 use reqwest::Url;
 
-use super::middleware::{OhttpMiddleware, REQUEST_TYPE, RESPONSE_TYPE};
+use super::middleware::OhttpMiddleware;
 use super::{HttpRequest, HttpResponse};
 
 use http::Extensions;
 use reqwest::{Body, ResponseBuilderExt};
 pub use reqwest::{Request, Response};
 pub use reqwest_middleware::RequestBuilder;
-use reqwest_middleware::{ClientBuilder, ClientWithMiddleware, Middleware, Next};
+use reqwest_middleware::{ClientWithMiddleware, Middleware, Next};
 
 pub(super) type ByteStream = Pin<Box<dyn Stream<Item = io::Result<Bytes>> + Send>>;
 pub(super) type Reader = Pin<Box<dyn AsyncRead + Send>>;
@@ -24,13 +24,23 @@ pub(super) type Producer = futures::future::BoxFuture<'static, io::Result<()>>;
 ///
 /// The underlying client must disable redirects, retries, decompression,
 /// cookies, and sensitive default headers. Downstream middleware sees the
-/// outer request. Use [`super::OHTTPClient`] for a configured transport.
+/// outer request. Use [`super::AttestedHttp`] for a configured transport.
 #[derive(Clone, Debug)]
 pub struct OhttpReqwest(OhttpMiddleware);
 
 impl OhttpReqwest {
     pub fn new(endpoint: Url, key_config: ohttp::KeyConfig) -> Self {
-        Self(OhttpMiddleware::new(endpoint, key_config))
+        Self::new_with_gateway_headers(endpoint, key_config, HeaderMap::new())
+    }
+
+    /// Adds headers to every outer gateway POST, where the gateway can read them.
+    /// The client sets the OHTTP `Content-Type` and `Accept`.
+    pub fn new_with_gateway_headers(
+        endpoint: Url,
+        key_config: ohttp::KeyConfig,
+        headers: HeaderMap,
+    ) -> Self {
+        Self(OhttpMiddleware::new(endpoint, key_config, headers))
     }
 }
 
@@ -91,15 +101,10 @@ impl Middleware for OhttpReqwest {
         let timeout = request.timeout().copied();
         let decoded = self
             .0
-            .handle(logical, |endpoint, body| async move {
+            .handle(logical, |endpoint, headers, body| async move {
                 let mut outer = Request::new(Method::POST, endpoint);
                 *outer.timeout_mut() = timeout;
-                outer
-                    .headers_mut()
-                    .insert(header::CONTENT_TYPE, HeaderValue::from_static(REQUEST_TYPE));
-                outer
-                    .headers_mut()
-                    .insert(header::ACCEPT, HeaderValue::from_static(RESPONSE_TYPE));
+                *outer.headers_mut() = headers;
                 *outer.body_mut() = Some(Body::wrap_stream(body));
                 let outer = next
                     .run(outer, extensions)

@@ -8,8 +8,10 @@ const endpoint = 'https://relay.example/ohttp';
 const requestType = 'message/ohttp-chunked-req';
 const responseType = 'message/ohttp-chunked-res';
 
-function send(body, signal = new AbortController().signal, streaming = false) {
-    return ohttpFetch(endpoint, body, { signal }, requestType, responseType, streaming);
+function send(body, signal = new AbortController().signal, streaming = false, gatewayHeaders = []) {
+    const request = { signal, headers: new Headers({ Authorization: 'Bearer backend' }) };
+    const headers = [['Content-Type', requestType], ['Accept', responseType], ...gatewayHeaders];
+    return ohttpFetch(endpoint, body, request, headers, streaming);
 }
 
 function chunks(...values) {
@@ -35,13 +37,15 @@ test('buffered default works without streaming Request support and preserves res
         assert.equal(url, endpoint);
         assert.deepEqual(init.body, new Uint8Array([1, 2, 3]));
         assert.equal('duplex' in init, false);
-        assert.equal(init.headers['Content-Type'], requestType);
-        assert.equal(init.headers.Accept, responseType);
+        const headers = new Headers(init.headers);
+        assert.equal(headers.get('Content-Type'), requestType);
+        assert.equal(headers.get('Accept'), responseType);
+        assert.equal(headers.get('Authorization'), 'Bearer gateway');
         assert.equal(init.redirect, 'error');
         assert.equal(init.credentials, 'omit');
         return response;
     });
-    const handle = send(chunks([1, 2], [3]));
+    const handle = send(chunks([1, 2], [3]), undefined, false, [['Authorization', 'Bearer gateway']]);
     assert.equal(await handle.response, response);
     const reader = response.body.getReader();
     responseController.enqueue(new Uint8Array([4]));
@@ -56,9 +60,12 @@ test('streaming uploads remain available explicitly', async (t) => {
     t.mock.method(globalThis, 'fetch', async (_url, init) => {
         assert.equal(init.body, body);
         assert.equal(init.duplex, 'half');
+        const headers = new Headers(init.headers);
+        assert.equal(headers.get('X-Gateway-Id'), 'streaming');
+        assert.equal(headers.has('Authorization'), false);
         return new Response();
     });
-    const handle = send(body, undefined, true);
+    const handle = send(body, undefined, true, [['X-Gateway-Id', 'streaming']]);
     await handle.response;
     handle.dispose();
 });

@@ -1,4 +1,8 @@
 // Browser IO bridge; framing, encryption, and authentication remain in Rust.
+export function ohttpFetchClient(client) {
+    return async (input, init) => client.make_request(new Request(input, init));
+}
+
 export function ohttpReadable(source) {
     let disposed = false;
     const dispose = () => {
@@ -64,7 +68,7 @@ async function bufferBody(body, signal) {
     }
 }
 
-export function ohttpFetch(url, body, request, requestType, responseType, streamingUploads = false) {
+export function ohttpFetch(url, body, request, headers, streamingUploads = false) {
     if (streamingUploads) {
         let duplexRead = false;
         const probe = new Request(url, {
@@ -92,7 +96,7 @@ export function ohttpFetch(url, body, request, requestType, responseType, stream
                 method: 'POST',
                 body: streamingUploads ? body : await bufferBody(body, controller.signal),
                 ...(streamingUploads ? { duplex: 'half' } : {}),
-                headers: { 'Content-Type': requestType, 'Accept': responseType },
+                headers,
                 redirect: 'error', credentials: 'omit', cache: 'no-store',
                 referrerPolicy: 'no-referrer', signal: controller.signal,
             }))(),
