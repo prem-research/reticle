@@ -114,8 +114,7 @@ impl Provider {
     }
 
     pub(super) async fn execute(&self, request: Request) -> reqwest_middleware::Result<Response> {
-        let wrap = reqwest_middleware::Error::middleware;
-        let logical = prepare_request(&request).map_err(wrap)?;
+        let logical = prepare_request(&request).map_err(reqwest_middleware::Error::middleware)?;
         let method = logical.method.clone();
         let decoded = self
             .middleware
@@ -123,8 +122,10 @@ impl Provider {
                 send(endpoint, headers, body, &request, self.streaming_uploads)
             })
             .await
-            .map_err(wrap)?;
-        finish_response(decoded, method).await.map_err(wrap)
+            .map_err(reqwest_middleware::Error::middleware)?;
+        finish_response(decoded, method)
+            .await
+            .map_err(reqwest_middleware::Error::middleware)
     }
 }
 

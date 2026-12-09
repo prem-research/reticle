@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use crate::{
     ohttp::rewrite::{BHTTPRequest, ProxyClient, encrypted_response},
-    response::{ApiJsonResult, ApiResult},
+    response::{ApiError, ApiErrorExt, ApiJsonResult, ApiResult},
 };
 use anyhow::Context;
 use attestation_protocol::report::manifest::{PodKey, PodManifest};
@@ -17,7 +17,7 @@ use axum::{
     routing::{get, post},
 };
 use bhttp::stream::AsyncReadMessage;
-use futures::TryStreamExt;
+use futures::{AsyncBufReadExt, TryStreamExt};
 use ohttp::{
     KeyConfig,
     hpke::{Aead, Kdf, Kem},
@@ -206,7 +206,16 @@ pub async fn ohttp_tunnel(
     let stream = body.into_data_stream().map_err(std::io::Error::other);
     // Match the previous gateway's 20 MiB request reader cap without buffering.
     let reader = StreamReader::new(stream).take(20 * 1024 * 1024);
-    let mut request = server.decapsulate_stream(reader.compat());
+    let request = server.decapsulate_stream(reader.compat());
+
+    // we check if the OHTTP key is correct here
+    let mut request = futures::io::BufReader::new(request);
+    request
+        .fill_buf()
+        .await
+        .context("failed authenticating OHTTP request")
+        .map_err(ApiError::from)
+        .with_code(StatusCode::BAD_REQUEST)?; // this is the idiomatic way in ohttp to tell the attestation client that the ohttp key is wrong
 
     let mut async_request = bhttp::Message::async_read(&mut request);
     let header = async_request
@@ -246,7 +255,7 @@ pub async fn ohttp_tunnel(
         .context("failed sinking the rest of the request")?;
 
     let response = encrypted_response(response, policy, move |to| {
-        request.response(to.compat_write()).unwrap()
+        request.get_ref().response(to.compat_write()).unwrap()
     })?;
 
     Ok(response)

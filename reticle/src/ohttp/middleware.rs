@@ -12,10 +12,18 @@ use reqwest::Url;
 
 use super::body::{ChannelWriter, driven_stream};
 use super::codec::{decode_response, invalid, request_head, upload};
-use super::{ByteStream, HttpRequest, HttpResponse, Reader};
+use super::{ByteStream, HttpRequest, HttpResponse, OhttpKeyError, Reader};
 
 const REQUEST_TYPE: &str = "message/ohttp-chunked-req";
 const RESPONSE_TYPE: &str = "message/ohttp-chunked-res";
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum MiddlewareError {
+    #[error(transparent)]
+    Key(#[from] OhttpKeyError),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
 
 #[derive(Clone)]
 pub(super) struct OhttpMiddleware {
@@ -52,7 +60,7 @@ impl OhttpMiddleware {
         &self,
         request: HttpRequest,
         send: F,
-    ) -> io::Result<HttpResponse>
+    ) -> Result<HttpResponse, MiddlewareError>
     where
         F: FnOnce(Url, HeaderMap, ByteStream) -> Fut,
         Fut: std::future::Future<Output = io::Result<HttpResponse>>,
@@ -66,6 +74,7 @@ impl OhttpMiddleware {
         )?;
 
         let outer = send(self.endpoint.clone(), self.gateway_headers.clone(), body).await?;
+
         response
             .decode(outer.status, &outer.headers, outer.body)
             .await
@@ -122,20 +131,23 @@ impl ResponseDecoder {
         status: StatusCode,
         headers: &HeaderMap,
         body: ByteStream,
-    ) -> io::Result<HttpResponse> {
+    ) -> Result<HttpResponse, MiddlewareError> {
+        if status == StatusCode::BAD_REQUEST {
+            return Err(OhttpKeyError::InvalidKey.into());
+        }
         if status != StatusCode::OK {
-            return Err(invalid(format!("OHTTP relay returned {status}")));
+            return Err(invalid(format!("OHTTP relay returned {status}")).into());
         }
         let content_type = headers
             .get(header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.split(';').next());
         if !content_type.is_some_and(|value| value.trim().eq_ignore_ascii_case(RESPONSE_TYPE)) {
-            return Err(invalid("unexpected OHTTP response content type"));
+            return Err(invalid("unexpected OHTTP response content type").into());
         }
         self.sender
             .send(body)
             .map_err(|_| invalid("OHTTP response decoder closed"))?;
-        decode_response(self.reader).await
+        Ok(decode_response(self.reader).await?)
     }
 }

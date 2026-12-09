@@ -12,18 +12,24 @@
 
 use attestation_protocol::report::manifest::PodKey;
 use http::{HeaderMap, Method, StatusCode};
-use libattest::error::Context;
+use libattest::{AttestationError, error::Context};
 use reqwest::Url;
+use thiserror::Error;
 
 mod body;
 mod codec;
 mod middleware;
+
 #[cfg_attr(target_arch = "wasm32", path = "ohttp/browser.rs")]
 #[cfg_attr(not(target_arch = "wasm32"), path = "ohttp/native.rs")]
+/// Platform dependent HTTP transport module:
+/// - Web: uses raw fetch APIs to achieve streaming
+/// - Native: sends requests through reqwest
 mod transport;
 
 use crate::AttestResult;
 use middleware::OhttpMiddleware;
+
 #[cfg(not(target_arch = "wasm32"))]
 pub use transport::OhttpReqwest;
 use transport::{ByteStream, Producer, Reader};
@@ -31,6 +37,14 @@ pub use transport::{Request, RequestBuilder, Response};
 
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+#[derive(Error, Debug, Clone, Copy)]
+pub enum OhttpKeyError {
+    /// The outer gateway response had HTTP status 400.
+    #[error("the OHTTP key was rejected by the server")]
+    InvalidKey,
+}
 
 /// A streaming OHTTP client with a target-specific middleware provider.
 ///
@@ -53,6 +67,22 @@ impl AttestedHttp {
         self.provider
             .execute(request)
             .await
+            .map_err(|error| {
+                use middleware::MiddlewareError;
+                use reqwest_middleware::Error::Middleware;
+
+                // downcast the key error so that javascript consumer
+                // can distinguish between ohttp errors
+
+                if let Middleware(cause) = &error
+                    && let Some(MiddlewareError::Key(key)) =
+                        cause.downcast_ref::<middleware::MiddlewareError>()
+                {
+                    return AttestationError::with_root(*key);
+                }
+
+                AttestationError::from(error)
+            })
             .context("failed making attested http request")
     }
 }
@@ -92,6 +122,7 @@ impl AttestedHttp {
         let middleware = OhttpMiddleware::new(gateway_url, key.key_config.clone(), headers);
         let provider =
             transport::Provider::new(middleware).context("could not build http provider")?;
+
         Ok(Self { provider })
     }
 
