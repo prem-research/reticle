@@ -130,8 +130,10 @@ impl Pcs {
             .fmspc()
             .context("sgx extensions do not contain fmspc")?;
 
+        let issuer = quote.certification().leaf_issuer()?;
+        let crl = self.fetch_crl(issuer).await?;
+
         let tcb_info = self.fetch_tcb_info(fmspc).await?;
-        let crl = self.fetch_crl(IntermediateCa::Processor).await?;
         let qe_identity = self.fetch_qe_identity().await?;
 
         Ok(Collateral {
