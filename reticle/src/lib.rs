@@ -35,7 +35,6 @@ pub use snp_attest;
 
 use tdx_attest::{TdxQuote, pcs::Pcs, verify::TdxQuoteVerifier};
 
-use wasm_bindgen::JsValue;
 #[cfg(target_family = "wasm")]
 use wasm_bindgen::prelude::*;
 
@@ -68,7 +67,8 @@ impl AttestResult {
     /// Returns the manifest as serde serialized data. This means that it will
     /// go through JSON representation first. You can expect this to preserve the
     /// same format as the JSON report inside the CVM.
-    pub fn pod_report(&self) -> JsValue {
+    #[cfg(target_family = "wasm")]
+    pub fn pod_report(&self) -> wasm_bindgen::JsValue {
         serde_wasm_bindgen::to_value(&self.manifest)
             .expect("Failed serializing the manifest into a JsValue. This should not ever happen.")
     }
@@ -140,6 +140,9 @@ pub struct ClientBuilder {
     measurements: Box<dyn MeasurementsProvider + Send>,
 
     headers: HeaderMap,
+
+    /// Whether to build the verifier at all.
+    skip_policies: bool,
 }
 
 const PREM_PCCS: &str = "https://pccs.prem.io/";
@@ -158,6 +161,7 @@ impl ClientBuilder {
             measurements: Box::new(UrlMeasurements::new(PREM_MEASUREMENTS).unwrap()),
             headers: HeaderMap::default(),
             sigstore_url: PREM_MEASUREMENTS.to_string(),
+            skip_policies: false,
         }
     }
 
@@ -196,8 +200,51 @@ impl ClientBuilder {
         })
     }
 
+    /// Skips the creation of the Rego validator and
+    /// measurement verification alltogether
+    pub fn unsafe_client(self) -> Self {
+        Self {
+            skip_policies: true,
+            ..self
+        }
+    }
+
     pub async fn build(self) -> Result<Client, AttestationError> {
-        let sigstore = sigstore::fetch_sigstore(self.sigstore_url)
+        let url = self
+            .url
+            .parse::<Url>()
+            .context("cannot build client with supplied url because it is invalid")
+            .expose_error()?;
+
+        // if the user has requested to skip validation
+        // we don't even waste time building the validator
+        let validator = if !self.skip_policies {
+            Some(self.build_validator().await?)
+        } else {
+            None
+        };
+
+        Ok(Client {
+            url,
+            kds: self.kds,
+            pcs: self.pcs,
+            query_params: QueryParams::new(),
+            policy_validator: validator,
+        })
+    }
+}
+
+impl ClientBuilder {
+    /// sets custom url for OPA policies index
+    pub fn with_policy_provider(mut self, policy: impl PolicyProvider + Send + 'static) -> Self {
+        self.policies = Box::new(policy);
+        self
+    }
+
+    /// Helper method to fetch the required collateral and
+    /// build a rego policy validator for the builder
+    async fn build_validator(&self) -> libattest::Result<Validator> {
+        let sigstore = sigstore::fetch_sigstore(&self.sigstore_url)
             .await
             .context("failed fetching sigstore verifier")?;
 
@@ -221,26 +268,7 @@ impl ClientBuilder {
             .build()
             .context("failed building the rego engine")?;
 
-        Ok(Client {
-            url: self
-                .url
-                .parse::<Url>()
-                .context("cannot build client with supplied url because it is invalid")
-                .expose_error()?,
-            kds: self.kds,
-            pcs: self.pcs,
-            query_params: QueryParams::new(),
-            policy_validator: validator,
-            // reqwest_client,
-        })
-    }
-}
-
-impl ClientBuilder {
-    /// sets custom url for OPA policies index
-    pub fn with_policy_provider(mut self, policy: impl PolicyProvider + Send + 'static) -> Self {
-        self.policies = Box::new(policy);
-        self
+        Ok(validator)
     }
 }
 
@@ -253,7 +281,13 @@ pub struct Client {
 
     kds: Kds,
     pcs: Pcs,
-    policy_validator: Validator,
+
+    /// Some(validator): means a correct REGO policy validator was
+    /// provided when building this reticle Client
+    ///
+    /// None: means rego policy validation (measurements ecc)
+    /// has been called off
+    policy_validator: Option<Validator>,
 }
 
 #[cfg_attr(target_family = "wasm", wasm_bindgen)]
@@ -300,10 +334,12 @@ impl Client {
             claims: &claims,
         };
 
-        self.policy_validator
-            .evaluate(policy, &input)?
-            .or_err("quote claims did not match OPA policy")
-            .expose_error()?;
+        if let Some(ref validator) = self.policy_validator {
+            validator
+                .evaluate(policy, &input)?
+                .or_err("quote claims did not match OPA policy")
+                .expose_error()?;
+        }
 
         Ok(claims)
     }

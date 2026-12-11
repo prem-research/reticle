@@ -10,8 +10,8 @@ use attestation_protocol::{
     report::manifest::PodManifest,
 };
 use clap::{Parser, ValueEnum};
-use reticle::{ClientBuilder, ResponseHeaders, snp_attest::kds::Kds};
-use serde::Deserialize;
+use reticle::{AttestResult, ClientBuilder, ResponseHeaders, snp_attest::kds::Kds};
+use serde::{Deserialize, Serialize};
 use tdx_attest::pcs::Pcs;
 
 const REPORT_WIDTH: usize = 68;
@@ -44,6 +44,10 @@ struct Args {
     #[arg(long, value_name = "URL")]
     measurements_url: Option<String>,
 
+    /// Skip Rego policy and reference measurement validation while verifying cryptographic evidence
+    #[arg(long)]
+    skip_policy: bool,
+
     /// Full Authorization header value (for example, "Bearer TOKEN")
     #[arg(
         long,
@@ -72,11 +76,18 @@ enum OutputFormat {
     Json,
 }
 
-// Read native report fields through the serialized API; pod_report() returns a JsValue.
+#[derive(Serialize)]
+struct CliReport<'a> {
+    #[serde(flatten)]
+    result: &'a AttestResult,
+    policy_skipped: bool,
+}
+
+// Read the manifest through the serialized result because pod_report() is WASM-only.
 #[derive(Deserialize)]
 struct ReportView {
-    attested_url: String,
     manifest: PodManifest,
+    policy_skipped: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
@@ -140,20 +151,25 @@ async fn main() -> Result<()> {
         builder =
             builder.with_pcs(Pcs::new(url).map_err(|error| anyhow!("invalid PCS URL: {error}"))?);
     }
-    if let Some(url) = args.policies_url.as_deref() {
-        builder = builder
-            .with_policies_url(url)
-            .map_err(|error| anyhow!("invalid policies URL: {error}"))?;
-    }
-    if let Some(url) = args.measurements_url.as_deref() {
-        builder = builder
-            .with_measurements_url(url)
-            .map_err(|error| anyhow!("invalid measurements URL: {error}"))?;
-    }
     if let Some(authorization) = args.authorization.as_deref() {
         builder = builder
             .with_authorization(authorization)
             .map_err(|error| anyhow!("invalid authorization header: {error}"))?;
+    }
+
+    if args.skip_policy {
+        builder = builder.unsafe_client();
+    } else {
+        if let Some(url) = args.policies_url.as_deref() {
+            builder = builder
+                .with_policies_url(url)
+                .map_err(|error| anyhow!("invalid policies URL: {error}"))?;
+        }
+        if let Some(url) = args.measurements_url.as_deref() {
+            builder = builder
+                .with_measurements_url(url)
+                .map_err(|error| anyhow!("invalid measurements URL: {error}"))?;
+        }
     }
 
     if matches!(args.output, OutputFormat::Text) {
@@ -170,24 +186,28 @@ async fn main() -> Result<()> {
         .await
         .map_err(|error| anyhow!("confidential VM attestation failed: {error}"))?;
     let elapsed = started_at.elapsed();
+    let report = CliReport {
+        result: &result,
+        policy_skipped: args.skip_policy,
+    };
 
     match args.output {
         OutputFormat::Json => println!(
             "{}",
-            serde_json::to_string_pretty(&result)
+            serde_json::to_string_pretty(&report)
                 .context("failed to serialize the attestation result")?
         ),
         OutputFormat::Text => {
             let report: ReportView = serde_json::from_value(
-                serde_json::to_value(&result)
+                serde_json::to_value(&report)
                     .context("failed to serialize the attestation result")?,
             )
             .context("failed to read the attested manifest")?;
             println!(
                 "{}",
                 render_report(
-                    &report.attested_url,
-                    &report.manifest,
+                    &args.api_url,
+                    &report,
                     result.modules(),
                     result.headers(),
                     elapsed.as_millis(),
@@ -212,13 +232,14 @@ fn print_connecting(api_url: &str, theme: Theme) {
 
 fn render_report(
     api_url: &str,
-    manifest: &PodManifest,
+    report: &ReportView,
     modules: Modules,
     headers: ResponseHeaders,
     elapsed_ms: u128,
     show_headers: bool,
     theme: Theme,
 ) -> String {
+    let manifest = &report.manifest;
     let cpu = cpu_name(modules.cpu());
     let gpu = modules.gpu().map(gpu_name);
     let mut output = String::new();
@@ -248,12 +269,31 @@ fn render_report(
     divider(&mut output, theme);
     row(&mut output, &theme.label("TRUST CHAIN"));
     row(&mut output, "");
-    chain_item(&mut output, "01", "CPU", cpu, true, theme);
+    chain_item(&mut output, "01", "CPU", cpu, ChainStatus::Verified, theme);
     match gpu {
-        Some(gpu) => chain_item(&mut output, "02", "GPU", gpu, true, theme),
-        None => chain_item(&mut output, "02", "GPU", "Not presented", false, theme),
+        Some(gpu) => chain_item(&mut output, "02", "GPU", gpu, ChainStatus::Verified, theme),
+        None => chain_item(
+            &mut output,
+            "02",
+            "GPU",
+            "Not presented",
+            ChainStatus::Absent,
+            theme,
+        ),
     }
-    chain_item(&mut output, "03", "Policy", "Claims accepted", true, theme);
+    let (policy_detail, policy_status) = if report.policy_skipped {
+        ("Rego evaluation", ChainStatus::Skipped)
+    } else {
+        ("Claims accepted", ChainStatus::Verified)
+    };
+    chain_item(
+        &mut output,
+        "03",
+        "Policy",
+        policy_detail,
+        policy_status,
+        theme,
+    );
 
     divider(&mut output, theme);
     row(&mut output, &theme.label("ATTESTED MANIFEST"));
@@ -418,23 +458,24 @@ fn char_chunks(value: &str, chunk_size: usize) -> Vec<String> {
         .collect()
 }
 
+enum ChainStatus {
+    Verified,
+    Absent,
+    Skipped,
+}
+
 fn chain_item(
     output: &mut String,
     number: &str,
     label: &str,
     value: &str,
-    verified: bool,
+    status: ChainStatus,
     theme: Theme,
 ) {
-    let marker = if verified {
-        theme.green("●")
-    } else {
-        theme.muted("○")
-    };
-    let status = if verified {
-        theme.green("verified")
-    } else {
-        theme.muted("absent")
+    let (marker, status) = match status {
+        ChainStatus::Verified => (theme.green("●"), theme.green("verified")),
+        ChainStatus::Absent => (theme.muted("○"), theme.muted("absent")),
+        ChainStatus::Skipped => (theme.muted("○"), theme.muted("skipped")),
     };
     row(
         output,
