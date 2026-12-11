@@ -44,6 +44,7 @@ url = { version = "2", features = ["serde"] }
 bhttp = { version = "0.8.0", features = ["http", "stream"] }
 futures = "0.3.34"
 config = { version = "0.15.27", default-features = false, features = ["toml"] }
+tower-http = { version = "0.7.1", features = ["cors", "normalize-path"] }
 
 [dev-dependencies]
 reticle = { path = "../reticle" }
