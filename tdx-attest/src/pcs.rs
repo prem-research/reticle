@@ -54,7 +54,7 @@ impl Pcs {
         let mut url = self.base_url.join("/sgx/certification/v4/pckcrl").unwrap();
         url.query_pairs_mut()
             .append_pair("ca", intermediate_ca.as_str())
-            .append_pair("encoding", "pem");
+            .append_pair("encoding", "der");
 
         let response = self.client.get(url).send().await?.error_for_status()?;
         let certificate_chain = response
@@ -66,11 +66,8 @@ impl Pcs {
             .parse_pem_chain(&urlencoding::decode_binary(certificate_chain.as_bytes()))
             .context("failed parsing crl certificate chain")?;
 
-        let crl = response.text().await?;
-
-        // TODO: review this very bad thing. We really should build our own pccs already.
-        let crl = hex::decode(crl)?;
-        let crl = Crl::from_der(chain, crl).context("failed parsing and verifying crl")?;
+        let crl = response.bytes().await?;
+        let crl = Crl::from_der(chain, crl.to_vec()).context("failed parsing and verifying crl")?;
 
         Ok(crl)
     }
@@ -99,8 +96,6 @@ impl Pcs {
 
     async fn fetch_tcb_info(&self, fmspc: Fmspc) -> Result<TcbInfo, TdxError> {
         let mut url = self.base_url.join("/tdx/certification/v4/tcb").unwrap();
-
-        // url.quer
 
         let signed_response = self
             .client
