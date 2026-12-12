@@ -4,7 +4,6 @@ use attestation_protocol::{
     bind::Bind,
     report::{CpuReport, CvmReport, GpuReport, manifest::PodManifest},
 };
-use attestation_server::response::ApiJsonResult;
 use axum::{
     Json, Router,
     extract::{Query, State},
@@ -20,6 +19,7 @@ use snp_attest::SevQuote;
 use std::sync::Arc;
 
 use crate::platforms::{azure::TpmDevice, sev::SharedFirmware, tdx::TdxProvider};
+use crate::response::ApiJsonResult;
 
 pub enum CpuAttestation {
     Azure(TpmDevice),

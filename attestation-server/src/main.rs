@@ -1,6 +1,5 @@
 use anyhow::{Context, bail};
 use attestation_protocol::modules::{CpuModule, GpuModule};
-use attestation_server::ohttp;
 use axum::{Router, http::StatusCode};
 use log::LevelFilter;
 use sev::firmware::guest::Firmware;
@@ -11,7 +10,9 @@ mod config;
 mod metadata;
 mod modules;
 mod nonce;
+mod ohttp;
 mod platforms;
+mod response;
 
 use crate::{
     config::ServerConfig,
