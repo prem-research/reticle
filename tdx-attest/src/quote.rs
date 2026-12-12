@@ -1,4 +1,5 @@
 use libattest::{
+    AttestationError,
     crypto::{CertificateChain, algorithms::ecdsa::EcdsaCert},
     error::Context,
     p256,
@@ -8,7 +9,7 @@ use p256::ecdsa::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    certificates::{ca, extensions::SgxExtensions},
+    certificates::{IntermediateCa, ca, extensions::SgxExtensions},
     dcap::{
         self, TdQuote,
         parser::Parse,
@@ -53,7 +54,7 @@ impl CertificationData {
 
     pub fn qe_report(&self) -> Option<&QeReportCertificationData> {
         match self {
-            Self::QeReportCertificationData(data) => Some(&data),
+            Self::QeReportCertificationData(data) => Some(data),
             _ => None,
         }
     }
@@ -67,18 +68,25 @@ pub struct TdxCertification {
 }
 
 impl TdxCertification {
+    /// fetches the Leaf certificate from the pck chain.
+    fn leaf(&self) -> Result<&EcdsaCert, TdxError> {
+        let pck_chain = self.data.pck_chain().context(
+            "quote does not contain a pck certificate chain thus fmspc could not be derived",
+        )?;
+
+        let leaf = pck_chain
+            .leaf()
+            .context("certificate chain provided in quote does not have any certificates")?;
+
+        Ok(leaf)
+    }
+
     /// Retrieves the SGX extensions from the leaf pck certificate.
     /// # Errors
     /// Returns error if no pck certificate could be found or if there was
     /// an error parsing the SGX X509 certificate extension
     pub fn sgx_extensions(&self) -> Result<SgxExtensions<'_>, TdxError> {
-        let fmspc = self.data.pck_chain().context(
-            "quote does not contain a pck certificate chain thus fmspc could not be derived",
-        )?;
-
-        let leaf = fmspc
-            .leaf()
-            .context("certificate chain provided in quote does not have any certificates")?;
+        let leaf = self.leaf()?;
 
         let (_, extensions) = leaf
             .cert()
@@ -86,6 +94,32 @@ impl TdxCertification {
             .context("fmspc extension not found in pck certificate")?;
 
         Ok(extensions)
+    }
+
+    /// Returns the [`IntermediateCA`] that issued this leaf certificate.
+    /// # Errors
+    /// Returns error whether the certificate issuer CN could not be parsed
+    /// or the leaf certificate was issued by an unknown entity
+    pub fn leaf_issuer(&self) -> Result<IntermediateCa, TdxError> {
+        const PLATFORM_CN: &str = "Intel SGX PCK Platform CA";
+        const PROCESSOR_CN: &str = "Intel SGX PCK Processor CA";
+
+        let leaf_issuer = self
+            .leaf()?
+            .issuer_cn()?
+            .context("Missing CN from PCK leaf certificate")?;
+
+        // select the platform based on the common name
+        // of the issuer of the leaf certificate (so the intermediate certificate)
+        let platform = match leaf_issuer.as_ref() {
+            PLATFORM_CN => IntermediateCa::Platform,
+            PROCESSOR_CN => IntermediateCa::Processor,
+            _ => {
+                return Err(AttestationError::new("unknown Internamediate CN"));
+            }
+        };
+
+        Ok(platform)
     }
 }
 
