@@ -1,4 +1,4 @@
-use anyhow::{Context, bail};
+use anyhow::Context;
 use attestation_protocol::modules::{CpuModule, GpuModule};
 use axum::{Router, http::StatusCode};
 use log::LevelFilter;
@@ -6,23 +6,24 @@ use sev::firmware::guest::Firmware;
 use tokio::{net::TcpListener, sync::Mutex};
 use tower_http::{cors::CorsLayer, normalize_path::NormalizePathLayer};
 
+mod attestation;
 mod config;
 mod metadata;
 mod modules;
 mod nonce;
 mod ohttp;
-mod platforms;
-mod response;
+pub mod response;
 
 use crate::{
-    config::ServerConfig,
-    modules::ModuleDetector,
-    platforms::{
-        attest::{AttestationState, CpuAttestation},
+    attestation::{
+        AttestationState,
+        attest::{CpuAttestation, GpuAttestation, NoGpu},
         azure::TpmDevice,
-        nvidia::NvidiaInitializer,
+        nvidia::{NvidiaInitializer, NvidiaProvider},
         tdx::TdxProvider,
     },
+    config::ServerConfig,
+    modules::ModuleDetector,
 };
 
 #[tokio::main]
@@ -41,35 +42,36 @@ async fn main() -> anyhow::Result<()> {
     let modules = ModuleDetector.detect()?;
     let manifest = metadata::fetch_claims(ohttp_server.config())?;
 
-    // fetch the correct guest tee module for the cpu
-    let cpu = match modules.cpu() {
-        CpuModule::Sev => CpuAttestation::Sev(Mutex::new(
-            Firmware::open().context("failed to open sev-snp firmware")?,
-        )),
-        CpuModule::Tdx => CpuAttestation::Tdx(TdxProvider),
+    let cpu: Box<dyn CpuAttestation + Send + Sync> = match modules.cpu() {
+        CpuModule::Sev => Box::new(Firmware::open().context("failed to open snp firmware")?),
+        CpuModule::Tdx => Box::new(TdxProvider),
         CpuModule::Azure => {
             let tpm = TpmDevice::auto_detect().context("could not detect default tpm device")?;
             tpm.create_context()
                 .context("failed to initialize TPM context")?;
-            CpuAttestation::Azure(tpm)
+
+            Box::new(tpm)
         }
-        _ => bail!("cpu module not yet supported by attestation-server"),
+        _ => anyhow::bail!("this cpu module hasn't been implemented"),
     };
 
-    // if nvidia gpu is required, initialize
-    // and produce an nvidia sdk handle
-    let gpu = match modules.gpu() {
-        Some(GpuModule::Nvidia) => Some(NvidiaInitializer::initialize().await?),
-        Some(_) => bail!("gpu module not yet supported by attestation-server"),
-        None => None,
+    let gpu: Box<dyn GpuAttestation + Send + Sync> = match modules.gpu() {
+        Some(GpuModule::Nvidia) => {
+            let nvidia = NvidiaInitializer::initialize().await?;
+            let nvidia = NvidiaProvider::new(nvidia);
+
+            Box::new(nvidia)
+        }
+        Some(_) => anyhow::bail!("this gpu modules hasn't been implemented"),
+        None => Box::new(NoGpu),
     };
 
     let app = Router::new()
-        .merge(platforms::attest::router(AttestationState {
+        .merge(attestation::router(AttestationState {
             modules,
             manifest: manifest.clone(),
-            cpu,
-            gpu: gpu.clone(),
+            cpu: Mutex::new(cpu),
+            gpu: Mutex::new(gpu),
         }))
         .merge(ohttp::router(ohttp::GatewayState {
             reverse_proxy: config.gateway.build()?,

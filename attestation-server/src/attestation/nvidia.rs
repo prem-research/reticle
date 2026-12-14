@@ -1,4 +1,6 @@
 use anyhow::Context;
+use attestation_protocol::report::GpuReport;
+use libattest::ByteNonce;
 use libattest::quote::QuoteVerifier;
 use nvat::{AttestationBuilder, SdkHandle, nonce::NvatNonce};
 use nvidia_attest::EATToken;
@@ -7,6 +9,39 @@ use nvidia_attest::nonce::NvidiaNonce;
 use nvidia_attest::types::GpuClaims;
 use nvidia_attest::verifier::NvidiaVerifier;
 use nvml_wrapper::Nvml;
+
+use crate::attestation::attest::GpuAttestation;
+
+pub struct NvidiaProvider {
+    handle: SdkHandle,
+}
+
+impl NvidiaProvider {
+    pub fn new(handle: SdkHandle) -> Self {
+        Self { handle }
+    }
+}
+
+impl GpuAttestation for NvidiaProvider {
+    fn attest(&mut self, nonce: &ByteNonce<32>) -> anyhow::Result<GpuReport> {
+        let nonce = NvatNonce::from_hex(&self.handle, &nonce.to_hex())
+            .context("failed to convert NVIDIA nonce")?;
+        let result = AttestationBuilder::new(&self.handle)
+            .context("failed to create NVIDIA attestation context")?
+            .gpu()
+            .verifier_remote()
+            .build()
+            .attest_device(&nonce)
+            .context("failed to attest NVIDIA GPUs")?;
+        let token = result
+            .detached_eat
+            .as_str()
+            .context("invalid NVIDIA EAT string")?
+            .to_owned();
+
+        Ok(GpuReport::Nvidia(token))
+    }
+}
 
 pub struct NvidiaInitializer {
     handle: SdkHandle,
