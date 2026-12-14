@@ -48,6 +48,10 @@ struct Args {
     #[arg(long)]
     skip_policy: bool,
 
+    /// Accept mock CPU/GPU attestation reports
+    #[arg(long)]
+    mock_attestation: bool,
+
     /// Full Authorization header value (for example, "Bearer TOKEN")
     #[arg(
         long,
@@ -170,6 +174,10 @@ async fn main() -> Result<()> {
                 .with_measurements_url(url)
                 .map_err(|error| anyhow!("invalid measurements URL: {error}"))?;
         }
+    }
+
+    if args.mock_attestation {
+        builder = builder.with_mock_attestation();
     }
 
     if matches!(args.output, OutputFormat::Text) {
@@ -360,6 +368,7 @@ fn cpu_name(cpu: CpuModule) -> &'static str {
         CpuModule::Sev => "AMD SEV-SNP",
         CpuModule::Tdx => "Intel TDX",
         CpuModule::Azure => "Azure vTPM",
+        CpuModule::Mock => "Mock CPU",
         _ => "Unknown confidential CPU",
     }
 }
@@ -367,6 +376,7 @@ fn cpu_name(cpu: CpuModule) -> &'static str {
 fn gpu_name(gpu: GpuModule) -> &'static str {
     match gpu {
         GpuModule::Nvidia => "NVIDIA Confidential GPU",
+        GpuModule::Mock => "Mock GPU",
         _ => "Unknown confidential GPU",
     }
 }

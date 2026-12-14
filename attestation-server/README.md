@@ -57,7 +57,7 @@ mock_attestation = true
 
 This option defaults to `false`. When enabled, it skips hardware detection and initializes **both** mock providers instead of real CPU/GPU providers, even on a TEE host. There is no mixed mock/hardware mode or automatic fallback. The real nonce/manifest binding flow is preserved: mock CPU evidence echoes its 64-byte bound nonce, and mock GPU evidence echoes its 32-byte bound nonce.
 
-Mock mode logs a warning and provides **no attestation security**; the Reticle verifier rejects mock reports. Use it only for development/testing. PodVM metadata files, normal server/gateway configuration, and existing build/runtime library dependencies are still required.
+Mock mode logs a warning and provides **no attestation security**; the Reticle client requires `ClientBuilder.with_mock_attestation()` to accept mock reports and checks their nonce bindings without hardware or policy verification. Use it only for development/testing. PodVM metadata files, normal server/gateway configuration, and existing build/runtime library dependencies are still required.
 
 #### Test coverage
 

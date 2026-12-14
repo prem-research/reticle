@@ -26,6 +26,32 @@ console.log("GPU:", result.modules().gpu());   // GpuModule.Nvidia or undefined
 
 ## API
 
+### Mock attestation
+
+Mock CPU and GPU reports are rejected by default. Opt in with
+`ClientBuilder.with_mock_attestation()` to check the same manifest/nonce and
+CPU/nonce bindings used by the server. Mock reports contain no hardware
+evidence and do not undergo Rego policy evaluation.
+
+For local development without policy and measurement services:
+
+```typescript
+const client = await new ClientBuilder("http://localhost:8000")
+  .with_mock_attestation()
+  .unsafe_client()
+  .build();
+const result = await client.attest();
+// result.modules(): CpuModule.Mock and GpuModule.Mock
+```
+
+`with_mock_attestation()` and `unsafe_client()` are independent: the former
+allows mock reports, while the latter skips loading policies and reference
+measurements without enabling mocks.
+
+The result works with `AttestedHttp` as usual. For `cvmcli`, use
+`--mock-attestation` to accept mocks and optionally `--skip-policy` to skip
+loading policies and reference measurements.
+
 ### `ClientBuilder`
 
 Creates and configures a `Client` instance. `build()` is async.

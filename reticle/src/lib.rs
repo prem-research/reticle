@@ -9,6 +9,9 @@ pub mod query;
 pub mod rego;
 pub mod sigstore;
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::HashMap;
 
 use attestation_protocol::{
@@ -141,8 +144,9 @@ pub struct ClientBuilder {
 
     headers: HeaderMap,
 
-    /// Whether to build the verifier at all.
+    /// Whether to skip policy and reference measurement validation.
     skip_policies: bool,
+    allow_mock_attestation: bool,
 }
 
 const PREM_PCCS: &str = "https://pccs.prem.io/";
@@ -162,6 +166,7 @@ impl ClientBuilder {
             headers: HeaderMap::default(),
             sigstore_url: PREM_MEASUREMENTS.to_string(),
             skip_policies: false,
+            allow_mock_attestation: false,
         }
     }
 
@@ -209,6 +214,13 @@ impl ClientBuilder {
         }
     }
 
+    /// Accepts mock CPU/GPU reports after checking their nonce bindings.
+    /// Disabled by default; does not change policy validation.
+    pub fn with_mock_attestation(mut self) -> Self {
+        self.allow_mock_attestation = true;
+        self
+    }
+
     pub async fn build(self) -> Result<Client, AttestationError> {
         let url = self
             .url
@@ -230,6 +242,7 @@ impl ClientBuilder {
             pcs: self.pcs,
             query_params: QueryParams::new(),
             policy_validator: validator,
+            allow_mock_attestation: self.allow_mock_attestation,
         })
     }
 }
@@ -288,6 +301,7 @@ pub struct Client {
     /// None: means rego policy validation (measurements ecc)
     /// has been called off
     policy_validator: Option<Validator>,
+    allow_mock_attestation: bool,
 }
 
 #[cfg_attr(target_family = "wasm", wasm_bindgen)]
@@ -351,13 +365,33 @@ impl Client {
     pub async fn attest(&self) -> Result<AttestResult, AttestationError> {
         let nonce = CvmNonce::generate();
         let response = self.request_attestation(&nonce).await?;
+
+        self.verify_attestation(response, nonce).await
+    }
+
+    async fn verify_attestation(
+        &self,
+        response: AttestResponse,
+        nonce: CvmNonce,
+    ) -> Result<AttestResult, AttestationError> {
         let mut modules = ModulesBuilder::new();
 
         let AttestResponse { report, headers } = response;
+        let has_mock =
+            matches!(&report.cpu, CpuReport::Mock(_)) || matches!(&report.gpu, GpuReport::Mock(_));
+        if has_mock && !self.allow_mock_attestation {
+            libattest::bail!(exposed: "mock attestation is not enabled");
+        }
 
         // verify depending on the module
         match &report.cpu {
-            CpuReport::Mock(_) => libattest::bail!(exposed: "mock CPU evidence is not trusted"),
+            CpuReport::Mock(evidence) => {
+                let expected = report.manifest.bind::<64>(&*nonce);
+                if evidence.as_slice() != &expected[..] {
+                    libattest::bail!(exposed: "mock CPU nonce binding mismatch");
+                }
+                modules = modules.with_cpu(CpuModule::Mock);
+            }
             CpuReport::Sev(attestation) => {
                 let keychain = self.kds.fetch_certificates(attestation).await?;
                 let verifier = SevQuoteVerifier::new(keychain);
@@ -410,7 +444,13 @@ impl Client {
 
         // attest gpu report
         match report.gpu {
-            GpuReport::Mock(_) => libattest::bail!(exposed: "mock GPU evidence is not trusted"),
+            GpuReport::Mock(evidence) => {
+                let expected = report.cpu.bind::<32>(&*nonce);
+                if evidence.as_slice() != &expected[..] {
+                    libattest::bail!(exposed: "mock GPU nonce binding mismatch");
+                }
+                modules = modules.with_gpu(Some(GpuModule::Mock));
+            }
             GpuReport::Absent => (),
             GpuReport::Nvidia(nvidia) => {
                 let quote = EATToken::parse(&nvidia).context("failed parsing nvidia EAT token")?;
