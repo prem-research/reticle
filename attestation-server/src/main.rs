@@ -1,5 +1,9 @@
 use anyhow::Context;
-use attestation_protocol::modules::{CpuModule, GpuModule};
+use attestation_protocol::modules::{
+    CpuModule,
+    GpuModule::{self},
+    Modules,
+};
 use axum::{Router, http::StatusCode};
 use log::LevelFilter;
 use sev::firmware::guest::Firmware;
@@ -19,6 +23,7 @@ use crate::{
         AttestationState,
         attest::{CpuAttestation, GpuAttestation, NoGpu},
         azure::TpmDevice,
+        mock::{MockCpu, MockGpu},
         nvidia::{NvidiaInitializer, NvidiaProvider},
         tdx::TdxProvider,
     },
@@ -38,11 +43,17 @@ async fn main() -> anyhow::Result<()> {
 
     // generate ohttp server ephermal key
     let ohttp_server = ohttp::generate_key_server();
-
-    let modules = ModuleDetector.detect()?;
     let manifest = metadata::fetch_claims(ohttp_server.config())?;
 
+    let modules = if config.debug.mock_attestation {
+        log::warn!("Mock CPU and GPU attestation enabled!");
+        Modules::mock()
+    } else {
+        ModuleDetector.detect()?
+    };
+
     let cpu: Box<dyn CpuAttestation + Send + Sync> = match modules.cpu() {
+        CpuModule::Mock => Box::new(MockCpu {}),
         CpuModule::Sev => Box::new(Firmware::open().context("failed to open snp firmware")?),
         CpuModule::Tdx => Box::new(TdxProvider),
         CpuModule::Azure => {
@@ -56,6 +67,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let gpu: Box<dyn GpuAttestation + Send + Sync> = match modules.gpu() {
+        Some(GpuModule::Mock) => Box::new(MockGpu {}),
         Some(GpuModule::Nvidia) => {
             let nvidia = NvidiaInitializer::initialize().await?;
             let nvidia = NvidiaProvider::new(nvidia);

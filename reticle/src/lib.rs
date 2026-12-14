@@ -357,6 +357,7 @@ impl Client {
 
         // verify depending on the module
         match &report.cpu {
+            CpuReport::Mock(_) => libattest::bail!(exposed: "mock CPU evidence is not trusted"),
             CpuReport::Sev(attestation) => {
                 let keychain = self.kds.fetch_certificates(attestation).await?;
                 let verifier = SevQuoteVerifier::new(keychain);
@@ -409,6 +410,7 @@ impl Client {
 
         // attest gpu report
         match report.gpu {
+            GpuReport::Mock(_) => libattest::bail!(exposed: "mock GPU evidence is not trusted"),
             GpuReport::Absent => (),
             GpuReport::Nvidia(nvidia) => {
                 let quote = EATToken::parse(&nvidia).context("failed parsing nvidia EAT token")?;

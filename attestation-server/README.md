@@ -14,14 +14,16 @@ Clients must verify the evidence, bindings, and manifest policy before trusting 
 
 | Method | Path | Contract |
 | --- | --- | --- |
-| GET | `/attestation/modules` | Detected modules, e.g. `{"cpu":"Tdx","gpu":null}`. CPU: `Sev`, `Tdx`, or `Azure`; GPU: `Nvidia` or `null`. |
+| GET | `/attestation/modules` | Detected modules, e.g. `{"cpu":"Tdx","gpu":null}`. CPU: `Sev`, `Tdx`, or `Azure`; GPU: `Nvidia` or `null`. Debug mock mode returns `{"cpu":"Mock","gpu":"Mock"}`. |
 | GET | `/attestation/attest?nonce=<nonce>` | Returns a JSON `CvmReport` containing `manifest`, `cpu`, and `gpu`. Nonce must decode to exactly 64 bytes; accepts hex or unpadded base64url, trying hex first. |
 | GET | `/gateway/key_config` | JSON `{"key_config":"<base64>"}` containing the encoded public OHTTP key configuration, **without attestation**. |
 | POST | `/gateway/` | Chunked OHTTP-encapsulated BHTTP request; returns `message/ohttp-chunked-res`. Request reader is capped at 20 MiB. Backend status and headers are carried inside the encrypted response. |
 
 `CvmReport.cpu` is externally tagged as `Sev`, `Tdx` (base64 quote), or `Azr`; `gpu` is `"Absent"` or `{"Nvidia":"<detached EAT>"}`. The manifest contains `podvm_version`, `workload_id`, and `ohttp_key_config: {"key_config":"<base64>"}`. See [`attestation-protocol`](../attestation-protocol/src/report.rs) for evidence schemas.
 
-Handler errors return HTTP 500 with `{"failed":true,"error":"..."}`; invalid or missing nonce query parameters return HTTP 422. Unknown routes return HTTP 404 with `route not found`. No application-level authentication is implemented.
+In debug mock mode, both `cpu` and `gpu` are `{"Mock":"<base64 bound nonce>"}`. These are unsigned test data, not verifiable hardware evidence.
+
+Handler errors return HTTP 500 with `{"failed":true,"error":"..."}`; invalid or missing nonce query parameters return HTTP 400. Unknown routes return HTTP 404 with `route not found`. No application-level authentication is implemented.
 
 Browser CORS is handled by Axum middleware and allows any origin (`*`), GET/POST, and `Content-Type`/`Authorization` headers. Valid unrouted CORS OPTIONS preflights return an empty HTTP 204; disallowed methods or headers return HTTP 403. Cookie credentials are not supported. This applies only to this server; collateral and policy services need their own CORS configuration.
 
@@ -44,6 +46,31 @@ forward_to = "http://127.0.0.1:8080"
 
 Routes match decrypted request paths on segment boundaries. The matched prefix is replaced with the backend URL's path, preserving the request query: `/api/v1?q=x` becomes `http://127.0.0.1:8080/v1?q=x`. The configured backend determines the host, not the encapsulated authority. Redirects are not followed; hop-by-hop headers are stripped and request and response trailers are forwarded inside the encrypted BHTTP message. Request trailer names must be declared in the `Trailer` header before streaming begins (required by the HTTP/1 backend transport); undeclared or forbidden fields fail the request. Trailer fields are limited to 64 KiB in total name/value bytes. The Reticle client does not yet expose trailers. Use `[gateway]` with `routes = []` if no forwarding routes are needed.
 
+### Debug mock attestation
+
+To exercise the server without CPU/GPU attestation hardware, add:
+
+```toml
+[debug]
+mock_attestation = true
+```
+
+This option defaults to `false`. When enabled, it skips hardware detection and initializes **both** mock providers instead of real CPU/GPU providers, even on a TEE host. There is no mixed mock/hardware mode or automatic fallback. The real nonce/manifest binding flow is preserved: mock CPU evidence echoes its 64-byte bound nonce, and mock GPU evidence echoes its 32-byte bound nonce.
+
+Mock mode logs a warning and provides **no attestation security**; the Reticle verifier rejects mock reports. Use it only for development/testing. PodVM metadata files, normal server/gateway configuration, and existing build/runtime library dependencies are still required.
+
+#### Test coverage
+
+Run `cargo test -p attestation-protocol -p attestation-server`.
+
+The mock-specific tests cover:
+
+- **Protocol:** explicit mock tags and base64 nonce round-trips for both CPU and GPU; existing GPU JSON and a representative CPU Postcard encoding stay unchanged. CPU Postcard bytes participate in GPU nonce binding.
+- **Configuration:** mocks require explicit opt-in, and `RETICLE_DEBUG__MOCK_ATTESTATION` overrides TOML in either direction.
+- **HTTP handlers:** discovery advertises both mocks; two requests against the same manifest preserve both nonce bindings and the OHTTP key; invalid nonces remain rejected.
+
+HTTP tests inject synthetic metadata and real ephemeral OHTTP keys, without reading PodVM files or accessing attestation hardware. They do not test hardware evidence or verifier acceptance.
+
 ### Environment overrides
 
 Environment values take precedence over matching TOML values without modifying the file. The loader removes the `RETICLE_` prefix, lowercases the key, and treats double underscores (`__`) as nested field separators. Single underscores remain part of a field name; for example, `RETICLE_GATEWAY__HEADERS__RESPONSE_TRAILERS` maps to `gateway.headers.response_trailers`.
@@ -54,6 +81,7 @@ Values are parsed as booleans, integers, or floating-point numbers when possible
 | --- | --- |
 | `RETICLE_ADDRESS` | Overrides the top-level `address`, e.g. `0.0.0.0`. |
 | `RETICLE_PORT` | Overrides the top-level `port`, e.g. `9000`. |
+| `RETICLE_DEBUG__MOCK_ATTESTATION` | Set to `true` to replace both CPU and GPU attestation with debug mocks; defaults to `false`. |
 | `RUST_LOG` | Application log filter; default: `info`. Handled separately from `config.toml`. |
 
 `ROCKET_ADDRESS` and `ROCKET_PORT` are no longer used, including the legacy values still set by the Dockerfile. Set the bind address and port in `config.toml` or through the corresponding `RETICLE_` variables.

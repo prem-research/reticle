@@ -23,6 +23,7 @@ use crate::{
 
 pub mod attest;
 pub mod azure;
+pub mod mock;
 pub mod nvidia;
 pub mod sev;
 pub mod tdx;
@@ -88,4 +89,120 @@ async fn create_report(
     .context("The attestation task panicked")??;
 
     Ok(report.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use attestation_protocol::{
+        modules::{CpuModule, GpuModule, ModulesBuilder},
+        report::{CpuReport, GpuReport, manifest::PodKey},
+    };
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+    };
+    use tower::ServiceExt;
+
+    use super::{
+        mock::{MockCpu, MockGpu},
+        *,
+    };
+
+    /// Supply real OHTTP key material but synthetic manifest metadata and mock
+    /// providers, so HTTP tests need neither device access nor PodVM files.
+    fn mock_state() -> AttestationState {
+        let ohttp_server = crate::ohttp::generate_key_server();
+        AttestationState {
+            modules: ModulesBuilder::new()
+                .with_cpu(CpuModule::Mock)
+                .with_gpu(Some(GpuModule::Mock))
+                .build()
+                .unwrap(),
+            manifest: PodManifest {
+                podvm_version: "test-version".into(),
+                workload_id: "test-workload".into(),
+                ohttp_key_config: Some(PodKey {
+                    key_config: ohttp_server.config().clone(),
+                }),
+            },
+            cpu: Mutex::new(Box::new(MockCpu {})),
+            gpu: Mutex::new(Box::new(MockGpu {})),
+        }
+    }
+
+    async fn get(app: &Router, uri: &str) -> Response {
+        let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+        app.clone().oneshot(request).await.unwrap()
+    }
+
+    async fn assert_mock_bindings(app: &Router, manifest: &PodManifest, bytes: &[u8; 64]) {
+        let nonce = ByteNonce::from(bytes);
+        let uri = format!("/attestation/attest?nonce={}", nonce.to_hex());
+        let response = get(app, &uri).await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let report: CvmReport = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            serde_json::to_value(&report.manifest).unwrap(),
+            serde_json::to_value(manifest).unwrap()
+        );
+
+        let expected_cpu: ByteNonce<64> = manifest.bind(&nonce);
+        let CpuReport::Mock(cpu_nonce) = &report.cpu else {
+            panic!("expected mock CPU evidence");
+        };
+        assert_eq!(cpu_nonce.as_slice(), &expected_cpu[..]);
+
+        let expected_gpu: ByteNonce<32> = report.cpu.bind(&nonce);
+        let GpuReport::Mock(gpu_nonce) = report.gpu else {
+            panic!("expected mock GPU evidence");
+        };
+        assert_eq!(gpu_nonce.as_slice(), &expected_gpu[..]);
+    }
+
+    /// Discovery must identify both providers as mocks rather than advertising
+    /// a real platform. Pin the public JSON shape and deserialize it as a client.
+    #[tokio::test]
+    async fn mock_modules_are_advertised() {
+        let app = router(mock_state());
+        let response = get(&app, "/attestation/modules").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({ "cpu": "Mock", "gpu": "Mock" })
+        );
+        let modules: Modules = serde_json::from_slice(&body).unwrap();
+        assert_eq!(modules.cpu(), CpuModule::Mock);
+        assert_eq!(modules.gpu(), Some(GpuModule::Mock));
+    }
+
+    /// Exercise both providers through the HTTP handler and blocking task.
+    /// For two client nonces against the same manifest/key, verify that CPU
+    /// evidence contains manifest.bind(nonce), GPU evidence contains
+    /// cpu.bind(nonce), and the manifest is returned intact.
+    #[tokio::test]
+    async fn mock_reports_preserve_manifest_and_nonce_bindings() {
+        let state = mock_state();
+        let manifest = state.manifest.clone();
+        let app = router(state);
+
+        assert_mock_bindings(&app, &manifest, &[0; 64]).await;
+        assert_mock_bindings(&app, &manifest, &[42; 64]).await;
+    }
+
+    /// Mock providers must not bypass the normal nonce extractor: missing,
+    /// malformed, and wrong-length inputs still fail before report generation.
+    #[tokio::test]
+    async fn mock_attestation_still_rejects_invalid_nonces() {
+        let app = router(mock_state());
+        let missing = get(&app, "/attestation/attest").await;
+        let malformed = get(&app, "/attestation/attest?nonce=invalid!").await;
+        let wrong_length = get(&app, "/attestation/attest?nonce=00").await;
+
+        assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(wrong_length.status(), StatusCode::BAD_REQUEST);
+    }
 }
