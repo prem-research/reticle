@@ -88,6 +88,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(ohttp::router(ohttp::GatewayState {
             reverse_proxy: config.gateway.build()?,
             server: ohttp_server,
+            raw_key_endpoint: config.debug.raw_key_endpoint,
             manifest,
         }))
         .fallback(|| async { (StatusCode::NOT_FOUND, "route not found") })

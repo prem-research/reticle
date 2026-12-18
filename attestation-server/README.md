@@ -16,14 +16,14 @@ Clients must verify the evidence, bindings, and manifest policy before trusting 
 | --- | --- | --- |
 | GET | `/attestation/modules` | Detected modules, e.g. `{"cpu":"Tdx","gpu":null}`. CPU: `Sev`, `Tdx`, or `Azure`; GPU: `Nvidia` or `null`. Debug mock mode returns `{"cpu":"Mock","gpu":"Mock"}`. |
 | GET | `/attestation/attest?nonce=<nonce>` | Returns a JSON `CvmReport` containing `manifest`, `cpu`, and `gpu`. Nonce must decode to exactly 64 bytes; accepts hex or unpadded base64url, trying hex first. |
-| GET | `/gateway/key_config` | JSON `{"key_config":"<base64>"}` containing the encoded public OHTTP key configuration, **without attestation**. |
+| GET | `/gateway/key_config` | Returns `{"key_config":"<base64>"}` **without attestation** when `debug.raw_key_endpoint` is enabled. Otherwise returns HTTP 403. |
 | POST | `/gateway/` | Chunked OHTTP-encapsulated BHTTP request; returns `message/ohttp-chunked-res`. Request reader is capped at 20 MiB. Backend status and headers are carried inside the encrypted response. |
 
 `CvmReport.cpu` is externally tagged as `Sev`, `Tdx` (base64 quote), or `Azr`; `gpu` is `"Absent"` or `{"Nvidia":"<detached EAT>"}`. The manifest contains `podvm_version`, `workload_id`, and `ohttp_key_config: {"key_config":"<base64>"}`. See [`attestation-protocol`](../attestation-protocol/src/report.rs) for evidence schemas.
 
 In debug mock mode, both `cpu` and `gpu` are `{"Mock":"<base64 bound nonce>"}`. These are unsigned test data, not verifiable hardware evidence.
 
-Handler errors return HTTP 500 with `{"failed":true,"error":"..."}`; invalid or missing nonce query parameters return HTTP 400. Unknown routes return HTTP 404 with `route not found`. No application-level authentication is implemented.
+Handler errors return `{"failed":true,"error":"..."}` with HTTP 500 by default. Invalid or missing nonce query parameters return HTTP 400. Unknown routes return HTTP 404 with `route not found`. No application-level authentication is implemented.
 
 Browser CORS is handled by Axum middleware and allows any origin (`*`), GET/POST, and `Content-Type`/`Authorization` headers. Valid unrouted CORS OPTIONS preflights return an empty HTTP 204; disallowed methods or headers return HTTP 403. Cookie credentials are not supported. This applies only to this server; collateral and policy services need their own CORS configuration.
 
@@ -71,6 +71,17 @@ The mock-specific tests cover:
 
 HTTP tests inject synthetic metadata and real ephemeral OHTTP keys, without reading PodVM files or accessing attestation hardware. They do not test hardware evidence or verifier acceptance.
 
+### Raw OHTTP key endpoint
+
+`debug.raw_key_endpoint` defaults to `false`. To allow clients to fetch the public OHTTP key configuration directly from `GET /gateway/key_config` without attestation, set:
+
+```toml
+[debug]
+raw_key_endpoint = true
+```
+
+Add the setting to the existing `[debug]` table if you already have one. It works independently of `mock_attestation`. When disabled, the endpoint returns HTTP 403; clients can still obtain the public key configuration from the manifest returned by `/attestation/attest`.
+
 ### Environment overrides
 
 Environment values take precedence over matching TOML values without modifying the file. The loader removes the `RETICLE_` prefix, lowercases the key, and treats double underscores (`__`) as nested field separators. Single underscores remain part of a field name; for example, `RETICLE_GATEWAY__HEADERS__RESPONSE_TRAILERS` maps to `gateway.headers.response_trailers`.
@@ -82,6 +93,7 @@ Values are parsed as booleans, integers, or floating-point numbers when possible
 | `RETICLE_ADDRESS` | Overrides the top-level `address`, e.g. `0.0.0.0`. |
 | `RETICLE_PORT` | Overrides the top-level `port`, e.g. `9000`. |
 | `RETICLE_DEBUG__MOCK_ATTESTATION` | Set to `true` to replace both CPU and GPU attestation with debug mocks; defaults to `false`. |
+| `RETICLE_DEBUG__RAW_KEY_ENDPOINT` | Set to `true` to allow direct OHTTP public key fetching without attestation; defaults to `false`. |
 | `RUST_LOG` | Application log filter; default: `info`. Handled separately from `config.toml`. |
 
 `ROCKET_ADDRESS` and `ROCKET_PORT` are no longer used, including the legacy values still set by the Dockerfile. Set the bind address and port in `config.toml` or through the corresponding `RETICLE_` variables.

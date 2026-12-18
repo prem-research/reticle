@@ -8,6 +8,15 @@ use serde::Serialize;
 pub type ApiJsonResult<T> = Result<Json<T>, ApiError>;
 pub type ApiResult<T> = Result<T, ApiError>;
 
+#[macro_export]
+macro_rules! bail {
+    ($code: expr, $inner:tt) => {{
+        use $crate::response::ApiErrorExt as _;
+        let error = Err(ApiError::from(anyhow::anyhow!($inner)));
+        return error.with_code($code);
+    }};
+}
+
 #[derive(Serialize)]
 pub struct ErrorInner {
     /// this is always true, indicates in the json response

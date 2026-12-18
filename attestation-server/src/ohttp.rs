@@ -13,7 +13,7 @@ use axum::{
     body::Body,
     extract::State,
     http::{HeaderMap, StatusCode, Uri},
-    response::{IntoResponse, Response},
+    response::Response,
     routing::{get, post},
 };
 use bhttp::stream::AsyncReadMessage;
@@ -186,14 +186,16 @@ pub struct GatewayState {
     pub reverse_proxy: ReverseProxy,
     pub server: ohttp::Server,
     pub manifest: PodManifest,
+    /// Enables the http route /gateway/key_config that allows a client
+    /// to fetch the OHTTP key without performing due attestation. This
+    /// doesn't really make sense anymore now that we have Mock attestation
+    pub raw_key_endpoint: bool,
 }
 
 pub fn router(state: GatewayState) -> Router {
     Router::new()
         .route("/gateway", post(ohttp_tunnel))
-        .route("/gateway/", post(ohttp_tunnel))
         .route("/gateway/key_config", get(key_config))
-        .route("/gateway/key_config/", get(key_config))
         .with_state(Arc::new(state))
 }
 
@@ -228,11 +230,10 @@ pub async fn ohttp_tunnel(
         axum::http::HeaderName::from_bytes(field.name())
             .is_ok_and(|name| policy.request.contains(&name) && outer_headers.contains_key(&name))
     }) {
-        return Ok((
+        crate::bail!(
             StatusCode::BAD_REQUEST,
-            "forwarded request header conflicts with encrypted request",
-        )
-            .into_response());
+            "forwarded request header conflicts with encrypted request"
+        );
     }
     let mut forwarded_request = BHTTPRequest::from_bhttp(header, async_request)?;
     forwarded_request.forward_headers(&outer_headers, &policy.request)?;
@@ -263,6 +264,13 @@ pub async fn ohttp_tunnel(
 
 /// Return the public key configuration without performing attestation.
 pub async fn key_config(State(state): State<Arc<GatewayState>>) -> ApiJsonResult<Option<PodKey>> {
+    if !state.raw_key_endpoint {
+        crate::bail!(
+            StatusCode::FORBIDDEN,
+            "Raw key config fetching is not enabled on this attestation-server"
+        );
+    }
+
     Ok(axum::Json(state.manifest.ohttp_key_config.clone()))
 }
 

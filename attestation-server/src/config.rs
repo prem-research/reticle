@@ -16,6 +16,8 @@ pub struct ServerConfig {
 pub struct DebugConfig {
     /// Replace both hardware attestation providers with untrusted mocks.
     pub mock_attestation: bool,
+    /// Enables the raw key fetching path
+    pub raw_key_endpoint: bool,
 }
 
 impl ServerConfig {
