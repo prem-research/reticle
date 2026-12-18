@@ -74,7 +74,7 @@ async fn stream(State(release): State<Arc<Notify>>) -> Body {
     Body::from_stream(chunks)
 }
 
-async fn setup(gateway_path: &str, gateway_headers: HeaderMap) -> (Server, Server, AttestedHttp) {
+async fn setup(gateway_headers: HeaderMap) -> (Server, Server, AttestedHttp) {
     let backend = launch(
         Router::new()
             .route("/upstream/{*path}", post(echo))
@@ -101,6 +101,7 @@ async fn setup(gateway_path: &str, gateway_headers: HeaderMap) -> (Server, Serve
             reverse_proxy: proxy.build().unwrap(),
             server: key_server,
             manifest,
+            raw_key_endpoint: true,
         })
         .layer(middleware::from_fn(
             |request: Request, next: Next| async move {
@@ -132,7 +133,7 @@ async fn setup(gateway_path: &str, gateway_headers: HeaderMap) -> (Server, Serve
         .unwrap()
         .expect("gateway must expose its public key");
     let client = AttestedHttp::new_insecure_with_gateway_headers(
-        gateway.url.join(gateway_path).unwrap(),
+        gateway.url.join("gateway").unwrap(),
         &key,
         gateway_headers,
     )
@@ -155,7 +156,7 @@ async fn forwards_requests_to_mock_backend() {
         );
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
         headers.insert(header::ACCEPT, HeaderValue::from_static("text/plain"));
-        let (_backend, _gateway, client) = setup("gateway", headers).await;
+        let (_backend, _gateway, client) = setup(headers).await;
         for body in ["first request", "second request"] {
             // This host must never be contacted: only the configured backend is used.
             let request = client
@@ -187,7 +188,7 @@ async fn forwards_requests_to_mock_backend() {
 #[tokio::test]
 async fn streams_response_before_backend_finishes() {
     tokio::time::timeout(TIMEOUT, async {
-        let (backend, _gateway, client) = setup("gateway/", HeaderMap::new()).await;
+        let (backend, _gateway, client) = setup(HeaderMap::new()).await;
         let mut response = client
             .request(
                 Method::GET,
@@ -277,6 +278,7 @@ async fn forwards_ohttp_trailers() {
                 workload_id: "trailers".into(),
                 ohttp_key_config: None,
             },
+            raw_key_endpoint: false,
         }))
         .await;
         for (content, http2, conflict) in [
