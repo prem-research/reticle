@@ -4,6 +4,7 @@ fn mock_attestation() -> (AttestResponse, CvmNonce) {
     let nonce = CvmNonce::from([42; 64]);
     let manifest = PodManifest {
         podvm_version: "test-version".into(),
+        init_data: attestation_protocol::report::manifest::InitData { gpus: 1 },
         workload_id: "test-workload".into(),
         ohttp_key_config: None,
     };

@@ -72,6 +72,14 @@ impl EcdsaCert {
         self.verify_cert(self)
     }
 
+    /// Fetches the Common Name for the certificate issuer. Not all certificates
+    /// issuers might have a Common Name
+    pub fn issuer_cn(&self) -> Result<Option<String>, CertificateError> {
+        let directory_string = self.certificate.tbs_certificate().issuer().common_name()?;
+        let cn = directory_string.map(|name| name.value().into_owned());
+        Ok(cn)
+    }
+
     /// Steps:
     /// - decode signature and public key
     /// - check for certificate validity
