@@ -234,7 +234,7 @@ mod test {
         let measurements: Measurements = serde_json::from_value(catalog())
             .expect("processor-keyed TDX and SNP catalog should parse");
         let validator = Validator::builder()
-            .add_meaurements(measurements)
+            .add_measurements(measurements)
             .expect("catalog should convert to Rego data")
             .add_policy(format!(
                 r#"

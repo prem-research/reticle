@@ -277,7 +277,7 @@ impl ClientBuilder {
             .context("failed fetching measurements from provider")?;
 
         let validator = validator
-            .add_meaurements(measurements)?
+            .add_measurements(measurements)?
             .build()
             .context("failed building the rego engine")?;
 

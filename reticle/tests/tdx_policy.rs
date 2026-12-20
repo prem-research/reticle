@@ -112,7 +112,7 @@ fn matching_claims(catalog: &Catalog) -> TdxQuoteBody {
 
 fn evaluate(measurements: Measurements, claims: &TdxQuoteBody) -> ValidationResult {
     let validator = Validator::builder()
-        .add_meaurements(measurements)
+        .add_measurements(measurements)
         .expect("catalog should convert to Rego data")
         .add_policy(POLICY)
         .build()
