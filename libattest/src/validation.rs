@@ -93,7 +93,6 @@ impl Validator {
 
         // convert claims to rego compatible format
         let value = serde_value::to_value(input)?;
-        println!("{value:?}");
         let value = regorus::Value::deserialize(value)?;
         // here we set what input. will be in rego
         engine.set_input(value);
