@@ -115,7 +115,7 @@ impl TdxCertification {
             PLATFORM_CN => IntermediateCa::Platform,
             PROCESSOR_CN => IntermediateCa::Processor,
             _ => {
-                return Err(AttestationError::new("unknown Internamediate CN"));
+                return Err(AttestationError::new("unknown Intermediate CN"));
             }
         };
 
