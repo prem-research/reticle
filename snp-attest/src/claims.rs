@@ -43,20 +43,32 @@ pub struct SevClaims {
     pub measurement: [u8; 48],
     #[serde(with = "hex::serde")]
     pub host_data: [u8; 32],
+
+    pub cpuid_fam_id: u8,
+    pub cpuid_mod_id: u8,
+    pub cpuid_step: u8,
+    pub launch_mit_vector: Option<u64>,
+    pub current_mit_vector: Option<u64>,
+
     pub reported_tcb: sev::firmware::host::TcbVersion,
     pub current_tcb: sev::firmware::host::TcbVersion,
 }
 
-impl From<&AttestationReport> for SevClaims {
-    fn from(report: &AttestationReport) -> Self {
-        Self {
+impl SevClaims {
+    pub fn from_attestation_report(report: &AttestationReport) -> Option<Self> {
+        Some(Self {
             version: report.version,
             policy: GuestPolicyClaims::from(&report.policy),
             vmpl: report.vmpl,
+            cpuid_fam_id: report.cpuid_fam_id?,
+            cpuid_mod_id: report.cpuid_mod_id?,
+            cpuid_step: report.cpuid_step?,
+            launch_mit_vector: report.launch_mit_vector,
+            current_mit_vector: report.current_mit_vector,
             measurement: report.measurement,
             host_data: report.host_data,
             reported_tcb: report.reported_tcb,
             current_tcb: report.current_tcb,
-        }
+        })
     }
 }
