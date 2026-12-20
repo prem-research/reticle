@@ -38,6 +38,7 @@ http = "1.4.0"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["full"] }
+sev = { workspace = true, default-features = false, features = ["snp"] }
 
 [features]
 debug = ["dep:console_error_panic_hook"]
