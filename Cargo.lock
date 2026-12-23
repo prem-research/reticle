@@ -3226,6 +3226,7 @@ dependencies = [
  "serde",
  "serde-wasm-bindgen",
  "serde_json",
+ "sev",
  "snp-attest",
  "tdx-attest",
  "tinysig",

@@ -43,6 +43,14 @@ impl QuoteVerifier for SevQuoteVerifier {
         }
 
         quote.verify(&self.collateral, nonce)?;
-        Ok(SevClaims::from(quote.report()))
+
+        // parse a SevClaims from an attestation raport.
+        // This returns error when the attestation report
+        // misses fields such as cpui which were not present
+        // before the AttestationReport format v2.
+        let claims = SevClaims::from_attestation_report(quote.report())
+            .context("The attestation report is missing key fields for verification")?;
+
+        Ok(claims)
     }
 }
