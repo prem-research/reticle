@@ -171,8 +171,8 @@ impl ReverseProxy {
 /// to be independently audited
 pub fn generate_key_server() -> ohttp::Server {
     let symmetric = vec![
-        ohttp::SymmetricSuite::new(Kdf::HkdfSha256, Aead::Aes128Gcm),
-        ohttp::SymmetricSuite::new(Kdf::HkdfSha256, Aead::ChaCha20Poly1305),
+        // ohttp::SymmetricSuite::new(Kdf::HkdfSha, Aead::Aes128Gcm),
+        ohttp::SymmetricSuite::new(Kdf::HkdfSha384, Aead::ChaCha20Poly1305),
     ];
 
     let config =
@@ -316,6 +316,13 @@ pub(super) fn normalize_origin(uri: Uri) -> anyhow::Result<Uri> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    /// Tests that the current ohttp version supports this KEM + HKDF + Encryption
+    /// configuration and does not fail upon creation of keypair
+    fn supported_key_configuration() {
+        let _server = super::generate_key_server();
+    }
 
     #[test]
     fn validates_forwarding_configuration() {

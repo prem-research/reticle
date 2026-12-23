@@ -34,7 +34,7 @@ tokio = { workspace = true, features = [
     "rt-multi-thread",
 ], optional = true }
 serde_json.workspace = true
-ohttp = { version = "0.8.0", default-features = false, features = [
+ohttp = { workspace = true, features = [
     "rust-hpke",
     "client",
     "stream",
