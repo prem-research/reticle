@@ -171,7 +171,7 @@ impl ReverseProxy {
 /// to be independently audited
 pub fn generate_key_server() -> ohttp::Server {
     let symmetric = vec![
-        // ohttp::SymmetricSuite::new(Kdf::HkdfSha, Aead::Aes128Gcm),
+        ohttp::SymmetricSuite::new(Kdf::HkdfSha384, Aead::Aes256Gcm),
         ohttp::SymmetricSuite::new(Kdf::HkdfSha384, Aead::ChaCha20Poly1305),
     ];
 
