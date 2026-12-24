@@ -27,6 +27,32 @@ console.log("GPU:", result.modules().gpu());   // GpuModule.Nvidia or undefined
 
 ## API
 
+### Mock attestation
+
+Mock CPU and GPU reports are rejected by default. Opt in with
+`ClientBuilder.with_mock_attestation()` to check the same manifest/nonce and
+CPU/nonce bindings used by the server. Mock reports contain no hardware
+evidence and do not undergo Rego policy evaluation.
+
+For local development without policy and measurement services:
+
+```typescript
+const client = await new ClientBuilder("http://localhost:8000")
+  .with_mock_attestation()
+  .unsafe_client()
+  .build();
+const result = await client.attest();
+// result.modules(): CpuModule.Mock and GpuModule.Mock
+```
+
+`with_mock_attestation()` and `unsafe_client()` are independent: the former
+allows mock reports, while the latter skips loading policies and reference
+measurements without enabling mocks.
+
+The result works with `AttestedHttp` as usual. For `cvmcli`, use
+`--mock-attestation` to accept mocks and optionally `--skip-policy` to skip
+loading policies and reference measurements.
+
 ### `ClientBuilder`
 
 Creates and configures a `Client` instance. `build()` is async: it fetches the
@@ -115,6 +141,26 @@ Returned by `client.attest()`.
 `ResponseHeaders` exposes:
 - `.get(name: string)` → `string | undefined`
 - `.keys()` → `string[]`
+
+### `AttestedHttp`
+
+Use `new_with_gateway_headers` to set headers on every outer POST to the OHTTP gateway. The gateway can read these headers. Headers passed to the Fetch call are encrypted with the inner request.
+
+```typescript
+import { AttestedHttp } from "@premai/reticle";
+
+const tunnel = AttestedHttp.new_with_gateway_headers(
+  result,
+  new Headers({ Authorization: `Bearer ${gatewayToken}` }),
+);
+const response = await tunnel.fetch_client()(new Request(backendUrl), {
+  headers: { Authorization: `Bearer ${backendToken}` },
+});
+```
+
+The client sets the outer `Content-Type` and `Accept` to the OHTTP media types. For cross-origin browser requests, the gateway's CORS policy must allow the supplied header names.
+
+An outer gateway HTTP 400 response causes `make_request()` and the function returned by `fetch_client()` to reject with `error.kind === OhttpKeyError.InvalidKey`. Import `OhttpKeyError` from the package to check this value. This classification uses the outer status code alone. Decrypted backend responses retain their own HTTP status.
 
 ### `QueryParams`
 

@@ -3,7 +3,10 @@ pub mod initdata;
 use std::{collections::BTreeMap, path::Path};
 
 use anyhow::Context;
-use attestation_protocol::{initdata::InitDataDocument, report::manifest::PodManifest};
+use attestation_protocol::{
+    initdata::InitDataDocument,
+    report::manifest::{PodKey, PodManifest},
+};
 
 use crate::metadata::initdata::InitDataParser;
 
@@ -25,7 +28,7 @@ pub fn parse_env(env: &str) -> anyhow::Result<BTreeMap<String, String>> {
     Ok(env)
 }
 
-pub fn fetch_claims() -> anyhow::Result<PodManifest> {
+pub fn fetch_claims(ohttp_config: &ohttp::KeyConfig) -> anyhow::Result<PodManifest> {
     // identify podvm version
     let os_release = Path::new(OS_RELEASE);
     let os_release =
@@ -51,6 +54,9 @@ pub fn fetch_claims() -> anyhow::Result<PodManifest> {
     let init_data = parser.parse_initdata(&init_data_document)?;
 
     Ok(PodManifest {
+        ohttp_key_config: Some(PodKey {
+            key_config: ohttp_config.clone(),
+        }),
         podvm_version,
         init_data,
         workload_id,

@@ -1,95 +1,136 @@
-mod response;
+use anyhow::Context;
+use attestation_protocol::modules::{
+    CpuModule,
+    GpuModule::{self},
+    Modules,
+};
+use axum::{Router, http::StatusCode};
+use log::LevelFilter;
+use sev::firmware::guest::Firmware;
+use tokio::{net::TcpListener, sync::Mutex};
+use tower_http::{cors::CorsLayer, normalize_path::NormalizePathLayer};
 
-// pub mod modules;
+mod attestation;
+mod config;
 mod metadata;
 mod modules;
 mod nonce;
-mod platforms;
-
-use std::ops::Deref;
-
-use anyhow::{Context, bail};
-use attestation_protocol::modules::{CpuModule, GpuModule, Modules};
-use log::LevelFilter;
-use rocket::{State, catch, catchers, routes};
-use sev::firmware::guest::Firmware;
-use tokio::sync::Mutex;
+mod ohttp;
+pub mod response;
 
 use crate::{
-    modules::ModuleDetector,
-    platforms::{
-        attest::attest,
-        azure::{AzureFairing, TpmDevice},
-        nvidia::NvidiaFairing,
+    attestation::{
+        AttestationState,
+        attest::{CpuAttestation, GpuAttestation, NoGpu},
+        azure::TpmDevice,
+        mock::{MockCpu, MockGpu},
+        nvidia::{NvidiaInitializer, NvidiaProvider},
         tdx::TdxProvider,
     },
-    response::ApiJsonResult,
+    config::ServerConfig,
+    modules::ModuleDetector,
 };
 
-#[rocket::get("/modules")]
-fn get_modules(modules: &State<Modules>) -> ApiJsonResult<&Modules> {
-    response::ok(modules.deref())
-}
-
-#[catch(404)]
-fn not_found() -> &'static str {
-    "route not found"
-}
-
 #[tokio::main]
-async fn main() -> Result<(), anyhow::Error> {
+async fn main() -> anyhow::Result<()> {
     env_logger::builder()
         .filter_level(LevelFilter::Info)
         .parse_default_env()
         .init();
 
-    // let settings = Settings::parse();
-    let rocket = rocket::build();
-    let modules = ModuleDetector.detect()?;
-    // add manifest to the application state
-    let claims = metadata::fetch_claims()?;
+    let config = ServerConfig::load().context("failed loading server configuration")?;
+    let listen_address = (config.address, config.port);
 
-    // attach everything to rocket so it's available
-    // in our routes
-    let rocket = rocket.manage(modules).manage(claims);
+    // generate ohttp server ephermal key
+    let ohttp_server = ohttp::generate_key_server();
+    let manifest = metadata::fetch_claims(ohttp_server.config())?;
 
-    let mut rocket = match modules.cpu() {
-        CpuModule::Sev => {
-            let firmware: Mutex<Firmware> = Firmware::open()
-                .context("failed to open sev-snp firmware")?
-                .into();
+    let modules = if config.debug.mock_attestation {
+        log::warn!("Mock CPU and GPU attestation enabled!");
+        Modules::mock()
+    } else {
+        ModuleDetector.detect()?
+    };
 
-            rocket.manage(firmware)
-        }
-        CpuModule::Tdx => rocket.manage(TdxProvider),
+    let cpu: Box<dyn CpuAttestation + Send + Sync> = match modules.cpu() {
+        CpuModule::Mock => Box::new(MockCpu {}),
+        CpuModule::Sev => Box::new(Firmware::open().context("failed to open snp firmware")?),
+        CpuModule::Tdx => Box::new(TdxProvider),
         CpuModule::Azure => {
             let tpm = TpmDevice::auto_detect().context("could not detect default tpm device")?;
-            let tpm = AzureFairing::new(tpm);
+            tpm.create_context()
+                .context("failed to initialize TPM context")?;
 
-            rocket.attach(tpm)
+            Box::new(tpm)
         }
-        _ => bail!("cpu module not yet supported by attestation-server"),
+        _ => anyhow::bail!("this cpu module hasn't been implemented"),
     };
 
-    if let Some(GpuModule::Nvidia) = modules.gpu() {
-        // attach the nvidia fairing responsible for first attestation
-        // and enable gpus for confidential computing operations
-        let sdk = NvidiaFairing::init()?;
-        rocket = rocket.attach(sdk);
+    let gpu: Box<dyn GpuAttestation + Send + Sync> = match modules.gpu() {
+        Some(GpuModule::Mock) => Box::new(MockGpu {}),
+        Some(GpuModule::Nvidia) => {
+            let nvidia = NvidiaInitializer::initialize().await?;
+            let nvidia = NvidiaProvider::new(nvidia);
+
+            Box::new(nvidia)
+        }
+        Some(_) => anyhow::bail!("this gpu modules hasn't been implemented"),
+        None => Box::new(NoGpu),
     };
 
-    rocket
-        .mount("/attestation", routes![attest, get_modules])
-        .register("/", catchers![not_found])
-        .launch()
-        .await?;
+    let app = Router::new()
+        .merge(attestation::router(AttestationState {
+            modules,
+            manifest: manifest.clone(),
+            cpu: Mutex::new(cpu),
+            gpu: Mutex::new(gpu),
+        }))
+        .merge(ohttp::router(ohttp::GatewayState {
+            reverse_proxy: config.gateway.build()?,
+            server: ohttp_server,
+            raw_key_endpoint: config.debug.raw_key_endpoint,
+            manifest,
+        }))
+        .fallback(|| async { (StatusCode::NOT_FOUND, "route not found") })
+        .layer(NormalizePathLayer::trim_trailing_slash()) // treats /route and /route/ equally
+        .layer(CorsLayer::permissive()); // permissive CORS policies. All methods allowed, all origins.
 
-    // close sdk on shutdown
-    match modules.gpu() {
-        Some(GpuModule::Nvidia) => nvat::SdkHandle::get_handle()?.shutdown(),
-        Some(_) => todo!(),
-        None => (),
+    let listener = TcpListener::bind(listen_address)
+        .await
+        .context("failed to bind HTTP listener")?;
+
+    log::info!("Listening on {}", listener.local_addr()?);
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .context("HTTP server failed")
+}
+
+async fn shutdown_signal() {
+    // ctrl_c is handled by tokio
+    let ctrl_c = async {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("failed to install Ctrl-C handler");
+    };
+
+    // termination kill signal
+    let terminate = async {
+        #[cfg(unix)]
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("failed to install SIGTERM handler")
+            .recv()
+            .await;
+
+        #[cfg(not(unix))]
+        std::future::pending::<()>().await;
+    };
+
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
     }
 
-    Ok(())
+    log::warn!("Shutting down HTTP server");
 }

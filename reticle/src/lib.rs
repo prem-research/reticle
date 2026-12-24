@@ -4,9 +4,15 @@ pub mod fetch;
 pub mod gateway;
 pub mod httpclient;
 pub mod measurements;
+pub mod ohttp;
 pub mod query;
 pub mod rego;
 pub mod sigstore;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
 
 use attestation_protocol::{
     bind::Bind,
@@ -52,9 +58,11 @@ pub fn __prem_rs_start() {
 }
 
 #[cfg_attr(target_family = "wasm", wasm_bindgen)]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 
 pub struct AttestResult {
+    #[serde(skip)]
+    attested_url: Url,
     manifest: PodManifest,
     modules: Modules,
     headers: ResponseHeaders,
@@ -85,6 +93,21 @@ impl AttestResult {
 #[derive(Clone, Debug)]
 #[cfg_attr(target_family = "wasm", wasm_bindgen)]
 pub struct ResponseHeaders(HeaderMap);
+
+impl Serialize for ResponseHeaders {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let map: HashMap<_, _> = self
+            .0
+            .iter()
+            .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.as_str(), v)))
+            .collect();
+
+        map.serialize(serializer)
+    }
+}
 
 #[cfg_attr(target_family = "wasm", wasm_bindgen)]
 impl ResponseHeaders {
@@ -124,6 +147,10 @@ pub struct ClientBuilder {
 
     headers: HeaderMap,
 
+    /// Whether to skip policy and reference measurement validation.
+    skip_policies: bool,
+    allow_mock_attestation: bool,
+
     http_client: SafeHttpBuilder,
 }
 
@@ -143,6 +170,8 @@ impl ClientBuilder {
             measurements: Box::new(UrlMeasurements::new(PREM_MEASUREMENTS).unwrap()),
             headers: HeaderMap::default(),
             sigstore_url: PREM_MEASUREMENTS.to_string(),
+            skip_policies: false,
+            allow_mock_attestation: false,
             http_client: SafeHttpBuilder::default().with_timeout(Duration::from_secs(10)), // set a good default for the reticle client
         }
     }
@@ -192,44 +221,47 @@ impl ClientBuilder {
         })
     }
 
-    pub async fn build(self) -> Result<Client, AttestationError> {
-        let client = self.http_client.build();
+    /// Skips the creation of the Rego validator and
+    /// measurement verification alltogether
+    pub fn unsafe_client(self) -> Self {
+        Self {
+            skip_policies: true,
+            ..self
+        }
+    }
 
-        let sigstore = sigstore::fetch_sigstore(self.sigstore_url)
-            .await
-            .context("failed fetching sigstore verifier")?;
+    /// Accepts mock CPU/GPU reports after checking their nonce bindings.
+    /// Disabled by default; does not change policy validation.
+    pub fn with_mock_attestation(mut self) -> Self {
+        self.allow_mock_attestation = true;
+        self
+    }
 
-        // fetch the rego policies and output a validator
-        // for us to inject the rest of the data
-        let validator = self
-            .policies
-            .fetch_validator(&client, &sigstore)
-            .await
-            .context("failed fetching OPA policies from provider")?;
+    pub async fn build(mut self) -> Result<Client, AttestationError> {
+        let url = self
+            .url
+            .parse::<Url>()
+            .context("cannot build client with supplied url because it is invalid")
+            .expose_error()?;
 
-        // fetch measurements from trustbase. these are our golden values
-        let measurements = self
-            .measurements
-            .fetch_measurements(&client, &sigstore)
-            .await
-            .context("failed fetching measurements from provider")?;
+        let http_client = std::mem::take(&mut self.http_client).build();
 
-        let validator = validator
-            .add_meaurements(&measurements)?
-            .build()
-            .context("failed building the rego engine")?;
+        // if the user has requested to skip validation
+        // we don't even waste time building the validator
+        let validator = if !self.skip_policies {
+            Some(self.build_validator(&http_client).await?)
+        } else {
+            None
+        };
 
         Ok(Client {
-            url: self
-                .url
-                .parse::<Url>()
-                .context("cannot build client with supplied url because it is invalid")
-                .expose_error()?,
+            url,
             kds: self.kds,
             pcs: self.pcs,
             query_params: QueryParams::new(),
             policy_validator: validator,
-            http_client: client,
+            allow_mock_attestation: self.allow_mock_attestation,
+            http_client,
         })
     }
 }
@@ -239,6 +271,36 @@ impl ClientBuilder {
     pub fn with_policy_provider(mut self, policy: impl PolicyProvider + Send + 'static) -> Self {
         self.policies = Box::new(policy);
         self
+    }
+
+    /// Helper method to fetch the required collateral and
+    /// build a rego policy validator for the builder
+    async fn build_validator(&self, client: &SafeHttp) -> libattest::Result<Validator> {
+        let sigstore = sigstore::fetch_sigstore(&self.sigstore_url)
+            .await
+            .context("failed fetching sigstore verifier")?;
+
+        // fetch the rego policies and output a validator
+        // for us to inject the rest of the data
+        let validator = self
+            .policies
+            .fetch_validator(client, &sigstore)
+            .await
+            .context("failed fetching OPA policies from provider")?;
+
+        // fetch measurements from trustbase. these are our golden values
+        let measurements = self
+            .measurements
+            .fetch_measurements(client, &sigstore)
+            .await
+            .context("failed fetching measurements from provider")?;
+
+        let validator = validator
+            .add_measurements(measurements)?
+            .build()
+            .context("failed building the rego engine")?;
+
+        Ok(validator)
     }
 }
 
@@ -256,7 +318,13 @@ pub struct Client {
     /// Intel key storage
     pcs: Pcs,
 
-    policy_validator: Validator,
+    /// Some(validator): means a correct REGO policy validator was
+    /// provided when building this reticle Client
+    ///
+    /// None: means rego policy validation (measurements ecc)
+    /// has been called off
+    policy_validator: Option<Validator>,
+    allow_mock_attestation: bool,
 }
 
 #[cfg_attr(target_family = "wasm", wasm_bindgen)]
@@ -303,10 +371,12 @@ impl Client {
             claims: &claims,
         };
 
-        self.policy_validator
-            .evaluate(policy, &input)?
-            .or_err("quote claims did not match OPA policy")
-            .expose_error()?;
+        if let Some(ref validator) = self.policy_validator {
+            validator
+                .evaluate(policy, &input)?
+                .or_err("quote claims did not match OPA policy")
+                .expose_error()?;
+        }
 
         Ok(claims)
     }
@@ -318,12 +388,33 @@ impl Client {
     pub async fn attest(&self) -> Result<AttestResult, AttestationError> {
         let nonce = CvmNonce::generate();
         let response = self.request_attestation(&nonce).await?;
+
+        self.verify_attestation(response, nonce).await
+    }
+
+    async fn verify_attestation(
+        &self,
+        response: AttestResponse,
+        nonce: CvmNonce,
+    ) -> Result<AttestResult, AttestationError> {
         let mut modules = ModulesBuilder::new();
 
         let AttestResponse { report, headers } = response;
+        let has_mock =
+            matches!(&report.cpu, CpuReport::Mock(_)) || matches!(&report.gpu, GpuReport::Mock(_));
+        if has_mock && !self.allow_mock_attestation {
+            libattest::bail!(exposed: "mock attestation is not enabled");
+        }
 
         // verify depending on the module
         match &report.cpu {
+            CpuReport::Mock(evidence) => {
+                let expected = report.manifest.bind::<64>(&*nonce);
+                if evidence.as_slice() != &expected[..] {
+                    libattest::bail!(exposed: "mock CPU nonce binding mismatch");
+                }
+                modules = modules.with_cpu(CpuModule::Mock);
+            }
             CpuReport::Sev(attestation) => {
                 let keychain = self.kds.fetch_certificates(attestation).await?;
                 let crl = self.kds.fetch_crl(attestation).await?;
@@ -378,6 +469,15 @@ impl Client {
 
         // attest gpu report
         let attested_gpus = match report.gpu {
+            GpuReport::Mock(evidence) => {
+                let expected = report.cpu.bind::<32>(&*nonce);
+                if evidence.as_slice() != &expected[..] {
+                    libattest::bail!(exposed: "mock GPU nonce binding mismatch");
+                }
+                modules = modules.with_gpu(Some(GpuModule::Mock));
+                // mock evidence carries no GPU count; trust the Init-Data
+                report.manifest.init_data.gpus as usize
+            }
             GpuReport::Absent => 0,
             GpuReport::Nvidia(nvidia) => {
                 let quote = EATToken::parse(&nvidia).context("failed parsing nvidia EAT token")?;
@@ -402,6 +502,7 @@ impl Client {
             .context("not enough modules were provided to complete attestation")?;
 
         Ok(AttestResult {
+            attested_url: self.url.clone(),
             manifest: report.manifest,
             modules,
             headers,

@@ -54,6 +54,7 @@ pub struct AzureQuote {
 
 // create only implementations
 impl AzureQuote {
+    #[allow(unused)]
     pub(crate) fn new(
         quote: TpmsAttest,
         pcr_bank: PcrBankReading<Sha256>,

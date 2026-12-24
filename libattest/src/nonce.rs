@@ -62,6 +62,15 @@ macro_rules! define_nonce_type {
 pub struct ByteNonce<const N: usize>(Box<[u8; N]>);
 
 impl<const N: usize> ByteNonce<N> {
+    pub fn clamp<const Q: usize>(&self) -> ByteNonce<Q> {
+        assert!(Q <= N);
+
+        let mut nonce = Box::new([0u8; Q]);
+        nonce.copy_from_slice(&self[..Q]);
+
+        ByteNonce(nonce)
+    }
+
     pub fn generate() -> Self {
         let mut bytes = Box::new([0u8; N]);
 

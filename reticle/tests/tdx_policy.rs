@@ -26,6 +26,7 @@ fn manifest() -> PodManifest {
         init_data: InitData { gpus: 0 },
         workload_id: "deepseek".to_owned(),
         podvm_version: "v0.3.19".to_owned(),
+        ohttp_key_config: None,
     }
 }
 
@@ -112,7 +113,7 @@ fn matching_claims(catalog: &Catalog) -> TdxQuoteBody {
 
 fn evaluate(measurements: Measurements, claims: &TdxQuoteBody) -> ValidationResult {
     let validator = Validator::builder()
-        .add_meaurements(measurements)
+        .add_measurements(measurements)
         .expect("catalog should convert to Rego data")
         .add_policy(POLICY)
         .build()
