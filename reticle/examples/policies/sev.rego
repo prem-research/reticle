@@ -23,6 +23,27 @@ allow if {
 	input.claims.policy.migrate_ma_allowed == false
 	hex_equal(workload.initdata.host_data, input.claims.host_data, 64)
 	measurement_matches
+	tcb_floor_met
+}
+
+# Unlisted generations are denied.
+tcb_min := {
+	"Genoa": {"bootloader": 9, "tee": 0, "snp": 23, "microcode": 72},
+}
+
+tcb_floor_met if {
+	floor := tcb_min[input.claims.generation]
+	tcb_at_least(input.claims.reported_tcb, floor)
+	tcb_at_least(input.claims.launch_tcb, floor)
+}
+
+# Missing components (e.g. null fmc) fail.
+tcb_at_least(tcb, floor) if {
+	is_object(tcb)
+	every field, minimum in floor {
+		is_number(tcb[field])
+		tcb[field] >= minimum
+	}
 }
 
 # SNP references are keyed by virtual CPU model. SevClaims does not expose
@@ -60,7 +81,6 @@ hex_string(value, length) if {
 }
 
 # This example accepts any matching catalog workload/release. Add an explicit
-# workload/version allowlist and reported_tcb/current_tcb floors if required
-# by your deployment; this policy imposes no TCB floor.
+# workload/version allowlist if required by your deployment.
 # Catalog revocations apply to the snapshot fetched at ClientBuilder::build;
 # this policy cannot enforce catalog freshness or AMD certificate revocation.

@@ -120,6 +120,7 @@ mod tests {
                 .unwrap(),
             manifest: PodManifest {
                 podvm_version: "test-version".into(),
+                init_data: attestation_protocol::report::manifest::InitData { gpus: 1 },
                 workload_id: "test-workload".into(),
                 ohttp_key_config: Some(PodKey {
                     key_config: ohttp_server.config().clone(),

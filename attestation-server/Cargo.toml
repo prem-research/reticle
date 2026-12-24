@@ -34,7 +34,7 @@ log = "0.4.29"
 configfs-tsm = { version = "0.0.2" }
 nvml-wrapper = "0.12.1"
 reqwest = { workspace = true, features = ["blocking", "json", "stream"] }
-toml = "1.1.8"
+toml = "1.2.1"
 ohttp = { workspace = true, features = [
     "server",
     "stream",

@@ -1,22 +1,40 @@
-use std::{sync::LazyLock, time::Duration};
+use std::{ops::Deref, time::Duration};
 
 use http::Extensions;
 use reqwest::{Request, Response};
 use reqwest_middleware::{ClientBuilder, ClientWithMiddleware, Middleware, Next};
 
-/// Client builder that injects
-/// default client parameters for other parts of the program
-/// to build upon
-pub fn client_builder(reqwest: reqwest::Client) -> ClientBuilder {
-    ClientBuilder::new(reqwest).with(DefaultTimeout(Duration::from_secs(10)))
+#[derive(Default)]
+pub struct SafeHttpBuilder {
+    client: reqwest::Client,
+    timeout: Option<Duration>,
 }
 
-/// The default client for this application, initialized once
-/// and stored
-pub fn client() -> &'static ClientWithMiddleware {
-    static CLIENT: LazyLock<ClientWithMiddleware> =
-        LazyLock::new(|| client_builder(reqwest::Client::default()).build());
-    &CLIENT
+impl SafeHttpBuilder {
+    pub fn with_timeout(self, timeout: Duration) -> Self {
+        Self {
+            timeout: Some(timeout),
+            ..self
+        }
+    }
+
+    pub fn build(self) -> SafeHttp {
+        let mut client = ClientBuilder::new(self.client);
+        if let Some(timeout) = self.timeout {
+            client = client.with(DefaultTimeout(timeout));
+        }
+
+        SafeHttp {
+            client: client.build(),
+        }
+    }
+}
+
+/// Wraps an arbitrary reqwest client with the default 10s timeout middleware,
+/// for transports (e.g. native OHTTP) that need their own reqwest settings
+/// and extra middleware on top.
+pub fn client_builder(reqwest: reqwest::Client) -> ClientBuilder {
+    ClientBuilder::new(reqwest).with(DefaultTimeout(Duration::from_secs(10)))
 }
 
 /// Middleware applying a default timeout to every outgoing request.
@@ -36,5 +54,23 @@ impl Middleware for DefaultTimeout {
     ) -> reqwest_middleware::Result<Response> {
         req.timeout_mut().get_or_insert(self.0);
         next.run(req, extensions).await
+    }
+}
+
+pub struct SafeHttp {
+    client: ClientWithMiddleware,
+}
+
+impl SafeHttp {
+    pub fn builder() -> SafeHttpBuilder {
+        SafeHttpBuilder::default()
+    }
+}
+
+impl Deref for SafeHttp {
+    type Target = ClientWithMiddleware;
+
+    fn deref(&self) -> &Self::Target {
+        &self.client
     }
 }

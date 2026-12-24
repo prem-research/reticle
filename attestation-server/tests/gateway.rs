@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use attestation_protocol::report::manifest::{PodKey, PodManifest};
+use attestation_protocol::report::manifest::{InitData, PodKey, PodManifest};
 use attestation_server::ohttp;
 use axum::{
     Router,
@@ -91,6 +91,7 @@ async fn setup(gateway_headers: HeaderMap) -> (Server, Server, AttestedHttp) {
     let key_server = ohttp::generate_key_server();
     let manifest = PodManifest {
         podvm_version: "test".into(),
+        init_data: InitData { gpus: 0 },
         workload_id: "mock-backend".into(),
         ohttp_key_config: Some(PodKey {
             key_config: key_server.config().clone(),
@@ -275,6 +276,7 @@ async fn forwards_ohttp_trailers() {
             server,
             manifest: PodManifest {
                 podvm_version: "test".into(),
+                init_data: InitData { gpus: 0 },
                 workload_id: "trailers".into(),
                 ohttp_key_config: None,
             },
