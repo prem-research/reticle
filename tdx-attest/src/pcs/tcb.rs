@@ -2,17 +2,24 @@ use std::fmt::Display;
 
 use serde::{Deserialize, Serialize};
 
-use crate::dcap::types::Fmspc;
+use crate::dcap::types::{Fmspc, PceId};
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum TcbInfoId {
+    Sgx,
+    Tdx,
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TcbInfo {
-    pub id: String,
+    pub id: TcbInfoId,
     pub version: u32,
     pub issue_date: String,
     pub next_update: String,
     pub fmspc: Fmspc,
-    pub pce_id: String,
+    pub pce_id: PceId,
     pub tcb_type: u32,
     pub tcb_evaluation_data_number: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
