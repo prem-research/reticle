@@ -10,9 +10,6 @@ pub enum EnclaveIdentityId {
     Qve,
     Qae,
     TdQe,
-    /// An ID this verifier does not know; rejected by the policy checks, not at parse time.
-    #[serde(other)]
-    Unknown,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -49,17 +46,4 @@ pub struct QeTcbLevel {
 #[derive(Debug, Clone, Deserialize)]
 pub struct QeTcb {
     pub isvsvn: u16,
-}
-
-#[cfg(test)]
-mod test {
-    use super::EnclaveIdentityId;
-
-    #[test]
-    fn unknown_id_deserializes_as_unknown() {
-        let id = |s: &str| serde_json::from_str::<EnclaveIdentityId>(s).unwrap();
-        assert!(matches!(id("\"TD_QE\""), EnclaveIdentityId::TdQe));
-        assert!(matches!(id("\"QVE\""), EnclaveIdentityId::Qve));
-        assert!(matches!(id("\"TD_QVE\""), EnclaveIdentityId::Unknown));
-    }
 }
