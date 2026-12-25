@@ -1,7 +1,7 @@
 use serde::Serialize;
 use sha2::Sha256;
 use snp_attest::claims::SevClaims;
-use tdx_attest::dcap::types::TdxQuoteBody;
+use tdx_attest::verify::claims::TdxClaims;
 use tpm2_protocol::data::{TpmsAttest, TpmsClockInfo};
 
 use crate::{quote::pcr::PcrBankReading, report::RuntimeClaims};
@@ -10,7 +10,7 @@ use crate::{quote::pcr::PcrBankReading, report::RuntimeClaims};
 #[serde(tag = "type", content = "report")]
 pub enum HardwareClaims {
     Sev(Box<SevClaims>),
-    Tdx(Box<TdxQuoteBody>),
+    Tdx(Box<TdxClaims>),
 }
 
 #[derive(Serialize, Debug)]

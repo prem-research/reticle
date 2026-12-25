@@ -7,7 +7,7 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 pub type SVNs = [u8; 16];
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Fmspc(
     /// Six-byte platform identifier for family, model, stepping, platform type, and custom SKU.
     #[serde(with = "hex::serde")]
@@ -32,7 +32,7 @@ impl ToString for Fmspc {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 pub struct PceId(#[serde(with = "hex::serde")] pub [u8; 2]);
 
 #[repr(C, packed)]

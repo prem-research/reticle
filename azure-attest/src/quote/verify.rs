@@ -159,7 +159,7 @@ pub fn verify_report_digest(
             let nonce = TdxNonce::new(nonce);
 
             let claims = verifier.verify(&tdx_quote, &nonce)?;
-            HardwareClaims::Tdx(claims.clone().into())
+            HardwareClaims::Tdx(claims.into())
         }
         ParsedHardwareReport::Sev(sev_quote) => {
             let verifier = verifier.sev().context("didn't receive sev verifier")?;
