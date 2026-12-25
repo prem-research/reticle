@@ -9,6 +9,9 @@ use crate::dcap::types::{Fmspc, PceId};
 pub enum TcbInfoId {
     Sgx,
     Tdx,
+    /// An ID this verifier does not know; rejected by the policy checks, not at parse time.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -120,5 +123,18 @@ impl Display for TcbStatus {
         };
 
         f.write_str(display)
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::TcbInfoId;
+
+    #[test]
+    fn unknown_id_deserializes_as_unknown() {
+        let id = |s: &str| serde_json::from_str::<TcbInfoId>(s).unwrap();
+        assert!(matches!(id("\"TDX\""), TcbInfoId::Tdx));
+        assert!(matches!(id("\"SGX\""), TcbInfoId::Sgx));
+        assert!(matches!(id("\"TDX2\""), TcbInfoId::Unknown));
     }
 }

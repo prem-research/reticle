@@ -87,7 +87,7 @@ fn verify_isv_signature(quote: &TdxQuote, collateral: &Collateral) -> Result<(),
 }
 
 /// Verifies all Quoting Enclave policies and returns
-/// the TCB level for this quoting enclave if succesfull
+/// the TCB level for this quoting enclave if successful
 fn verify_qe_identity_policy(
     quote: &TdxQuote,
     collateral: &Collateral,
@@ -140,7 +140,7 @@ fn verify_qe_identity_policy(
     .then_some(())
     .context("failed verifying attributes")?;
 
-    // Tmatch quoting enclave tcb level
+    // match quoting enclave tcb level
     let tcb = qe_identity
         .tcb_levels
         .iter()
@@ -177,13 +177,12 @@ fn verify_platform_tcb(quote: &TdxQuote, collateral: &Collateral) -> Result<TcbL
         return TdxError::internal("fmspc mismatch");
     }
 
-    // 3. Check that PceId matcehs between the PCK extension and collateral
+    // 3. Check that PceId matches between the PCK extension and collateral
     if collateral.tcb_info.pce_id != pce_id {
         libattest::bail!("mismatched pce_id between collateral and pck certificate")
     }
 
-    let sgx_extensions = quote.certification().sgx_extensions()?;
-    let pck_tcb = sgx_extensions
+    let pck_tcb = extensions
         .tcb()
         .context("failed to get tcb from sgx extension")?;
 

@@ -40,7 +40,7 @@ impl<'d> Parse<'d> for QeAuthenticationData<'d> {
 pub struct QeReportCertificationData<'a> {
     /// SGX report that identifies the Quoting Enclave (QE) and binds its attestation key.
     pub qe_report: &'a EnclaveReport,
-    /// ECDSA P-256 signature over the QE report made with the Provisioning Certification Key (PCK).
+    /// ECDSA P-256 signature over the QE report, verified with the PCK certificate's public key.
     pub qe_report_signature: &'a [u8; 64],
     /// Additional bytes bound to the attestation key by the QE report.
     pub qe_authentication_data: QeAuthenticationData<'a>,
@@ -108,7 +108,7 @@ impl<'d> Parse<'d> for QeCertificationData<'d> {
 
         let data_size = cursor
             .take_u32()
-            .context("could not read cetification data size")?
+            .context("could not read certification data size")?
             .try_into()
             .expect("integer did not fit in u32");
 
