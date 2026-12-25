@@ -307,7 +307,7 @@ fn verify_tdx_module(body: &TdxQuoteBody, tcb_info: &TcbInfo) -> Result<TcbStatu
     }
     // QVL QuoteVerifier.cpp (d12717e3): SEAMATTRIBUTES are reserved and must
     // equal the collateral attributes and zero, regardless of the mask.
-    if body.seamsttributes != attrs || attrs != [0; 8] {
+    if body.seamattributes != attrs || attrs != [0; 8] {
         return TdxError::internal("TDX module attributes mismatch or nonzero reserved attributes");
     }
 

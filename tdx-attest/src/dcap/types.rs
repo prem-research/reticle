@@ -91,7 +91,7 @@ pub struct TdxQuoteBody {
     /// TDX module signer measurement; zero for the Intel TDX module.
     pub mrsignerseam: Sha384,
     /// SEAM module attributes, reserved as zero for the Intel TDX module.
-    pub seamsttributes: [u8; 8],
+    pub seamattributes: [u8; 8],
     /// Trust domain attribute flags, including whether debug mode is enabled.
     pub tdattributes: [u8; 8],
     /// Mask of extended CPU state features enabled for the trust domain.

@@ -103,7 +103,7 @@ fn matching_claims(catalog: &Catalog) -> TdxQuoteBody {
         tee_tcb_svn: [7, 3, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         mrseam: sha(0),
         mrsignerseam: sha(0),
-        seamsttributes: [0; 8],
+        seamattributes: [0; 8],
         tdattributes: [0; 8],
         xfam: [0; 8],
         mrtd: sha(0x20),
