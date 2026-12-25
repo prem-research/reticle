@@ -5,10 +5,15 @@
 use std::collections::BTreeMap;
 
 use attestation_protocol::report::manifest::{InitData, PodManifest};
+use azure_attest::quote::claims::HardwareClaims;
 use libattest::validation::{ValidationResult, Validator};
 use reticle::measurements::Measurements;
-use serde_json::json;
-use tdx_attest::dcap::types::{Sha384, TdxQuoteBody};
+use serde::Serialize;
+use serde_json::{json, to_value};
+use tdx_attest::{
+    dcap::types::{Sha384, TdxQuoteBody},
+    verify::claims::TdxClaims,
+};
 
 const POLICY: &str = include_str!("../examples/policies/tdx.rego");
 const PROCESSOR: &str = "granite-rapids-a06d1";
@@ -110,7 +115,56 @@ fn matching_claims(catalog: &Catalog) -> TdxQuoteBody {
     }
 }
 
-fn evaluate(measurements: Measurements, claims: &TdxQuoteBody) -> ValidationResult {
+fn with_collateral(body: &TdxQuoteBody) -> TdxClaims {
+    let mut claims = to_value(body).expect("quote body should serialize");
+    claims["qe_identity"] = json!({
+        "id": "TD_QE",
+        "version": 2,
+        "issueDate": "2026-08-12T00:00:00Z",
+        "nextUpdate": "2026-09-11T00:00:00Z",
+        "tcbEvaluationDataNumber": 22,
+        "miscselect": "00000000",
+        "miscselectMask": "ffffffff",
+        "attributes": "00".repeat(16),
+        "attributesMask": "ff".repeat(16),
+        "mrsigner": "01".repeat(32),
+        "isvprodid": 2,
+        "tcbLevels": [{
+            "tcb": {"isvsvn": 8},
+            "tcbDate": "2026-08-12T00:00:00Z",
+            "tcbStatus": "UpToDate",
+        }],
+    });
+    claims["tcb_info"] = json!({
+        "id": "TDX",
+        "version": 3,
+        "issueDate": "2026-08-12T00:00:00Z",
+        "nextUpdate": "2026-09-11T00:00:00Z",
+        "fmspc": "50806f000000",
+        "pceId": "0000",
+        "tcbType": 0,
+        "tcbEvaluationDataNumber": 23,
+        "tcbLevels": [{
+            "tcb": {
+                "pcesvn": 1,
+                "sgxtcbcomponents": vec![json!({"svn": 1}); 16],
+                "tdxtcbcomponents": vec![json!({"svn": 1}); 16],
+            },
+            "tcbDate": "2026-08-12T00:00:00Z",
+            "tcbStatus": "UpToDate",
+        }],
+    });
+    serde_json::from_value(claims).expect("expanded TDX claims should deserialize")
+}
+
+fn evaluate(measurements: Measurements, claims: &impl Serialize) -> ValidationResult {
+    // Keep the claims typed so Validator exercises the same Serde path as Client::attest_quote.
+    #[derive(Serialize)]
+    struct Input<C> {
+        manifest: PodManifest,
+        claims: C,
+    }
+
     let validator = Validator::builder()
         .add_meaurements(measurements)
         .expect("catalog should convert to Rego data")
@@ -121,12 +175,61 @@ fn evaluate(measurements: Measurements, claims: &TdxQuoteBody) -> ValidationResu
     validator
         .evaluate(
             "tdx.allow",
-            &json!({
-                "manifest": manifest(),
-                "claims": claims,
-            }),
+            &Input {
+                manifest: manifest(),
+                claims,
+            },
         )
         .expect("policy should evaluate")
+}
+
+#[test]
+fn expanded_claims_preserve_legacy_quote_serialization() {
+    let (_, catalog) = processor_keyed_catalog();
+    let body = matching_claims(&catalog);
+    let claims = with_collateral(&body);
+    let mut serialized = to_value(&claims).expect("expanded TDX claims should serialize");
+
+    assert_eq!(
+        to_value(HardwareClaims::Tdx(Box::new(claims))).expect("Azure TDX claims should serialize"),
+        json!({"type": "Tdx", "report": &serialized}),
+    );
+
+    let legacy_fields = serialized
+        .as_object_mut()
+        .expect("claims should be an object");
+    let qe_identity = legacy_fields
+        .remove("qe_identity")
+        .expect("QE identity should be present");
+    let tcb_info = legacy_fields
+        .remove("tcb_info")
+        .expect("TCB Info should be present");
+    assert_eq!(qe_identity["tcbEvaluationDataNumber"], 22);
+    assert_eq!(tcb_info["tcbEvaluationDataNumber"], 23);
+    assert_eq!(serialized, json!(body));
+}
+
+#[test]
+fn existing_tdx_policy_accepts_matching_expanded_claims() {
+    let (measurements, catalog) = processor_keyed_catalog();
+    let claims = with_collateral(&matching_claims(&catalog));
+
+    match evaluate(measurements, &claims) {
+        ValidationResult::Success => {}
+        ValidationResult::Failure { coverage } => panic!("{coverage}"),
+    }
+}
+
+#[test]
+fn existing_tdx_policy_rejects_mismatched_expanded_claims() {
+    let (measurements, catalog) = processor_keyed_catalog();
+    let mut body = matching_claims(&catalog);
+    body.rtmr[2] = sha(0x30);
+
+    assert!(matches!(
+        evaluate(measurements, &with_collateral(&body)),
+        ValidationResult::Failure { .. }
+    ));
 }
 
 #[test]
