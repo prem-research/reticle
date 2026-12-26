@@ -15,8 +15,8 @@ use crate::{
     nonce::TdxNonce,
     pcs::{
         Collateral,
-        qe::QeTcbLevel,
-        tcb::{TcbInfo, TcbLevel, TcbStatus, TdxModuleTcbStatus},
+        qe::{EnclaveIdentityId, QeTcbLevel},
+        tcb::{TcbInfo, TcbInfoId, TcbLevel, TcbStatus, TdxModuleTcbStatus},
     },
 };
 
@@ -87,7 +87,7 @@ fn verify_isv_signature(quote: &TdxQuote, collateral: &Collateral) -> Result<(),
 }
 
 /// Verifies all Quoting Enclave policies and returns
-/// the TCB level for this quoting enclave if succesfull
+/// the TCB level for this quoting enclave if successful
 fn verify_qe_identity_policy(
     quote: &TdxQuote,
     collateral: &Collateral,
@@ -100,16 +100,26 @@ fn verify_qe_identity_policy(
         .qe_report;
     let qe_identity = &collateral.qe_identity;
 
+    // we only support TDX QE enclave identities
+    if !matches!(qe_identity.id, EnclaveIdentityId::TdQe) {
+        libattest::bail!("QE Identity Id doesn't match TD_QE")
+    }
+
+    // check that these fields reported in the enclave report
+    // match the ones reported by the PCS in the collateral collected
+    // - mrsigner
+    // - isvprodid
+
     if enclave_report.mrsigner != qe_identity.mrsigner {
-        return TdxError::internal("mrsigner mismatch between qe identity and enclave report");
+        libattest::bail!("mrsigner mismatch between qe identity and enclave report")
     }
 
     if enclave_report.isv_prod_id != qe_identity.isvprodid {
-        return TdxError::internal("isv_prod_id mismatch between qe identity and enclave report");
+        libattest::bail!("isv_prod_id mismatch between qe identity and enclave report")
     }
 
     if enclave_report.attributes[0] & 0x02 != 0x00 {
-        return TdxError::internal("qe debug mode is active");
+        libattest::bail!("qe debug mode is active")
     }
 
     // verify miscselect by applying mask
@@ -130,7 +140,7 @@ fn verify_qe_identity_policy(
     .then_some(())
     .context("failed verifying attributes")?;
 
-    // Tmatch quoting enclave tcb level
+    // match quoting enclave tcb level
     let tcb = qe_identity
         .tcb_levels
         .iter()
@@ -143,23 +153,36 @@ fn verify_qe_identity_policy(
 }
 
 fn verify_platform_tcb(quote: &TdxQuote, collateral: &Collateral) -> Result<TcbLevel, TdxError> {
+    // Parses SGX PCK extensions
+    let extensions = quote.certification().sgx_extensions()?;
+
     // verify fmspc match
     // 1. Retrieve FMSPC value from SGX PCK Certificate assigned to a given platform.
-    let fmspc = quote
-        .certification()
-        .sgx_extensions()?
+    let fmspc = extensions
         .fmspc()
         .context("failed to get fmspc from sgx extensions")?;
 
+    let pce_id = extensions
+        .pce_id()
+        .context("failed to get pce_id from pck certificate")?;
+
+    // check that this quote has been issued for TDX
+    if !matches!(collateral.tcb_info.id, TcbInfoId::Tdx) {
+        libattest::bail!("This collateral reports an unsupported TcbInfoId");
+    }
+
     // 2. Retrieve TDX TCB Info matching the FMSPC value.
     // > collateral.tcb_info
-
     if fmspc != collateral.tcb_info.fmspc {
         return TdxError::internal("fmspc mismatch");
     }
 
-    let sgx_extensions = quote.certification().sgx_extensions()?;
-    let pck_tcb = sgx_extensions
+    // 3. Check that PceId matches between the PCK extension and collateral
+    if collateral.tcb_info.pce_id != pce_id {
+        libattest::bail!("mismatched pce_id between collateral and pck certificate")
+    }
+
+    let pck_tcb = extensions
         .tcb()
         .context("failed to get tcb from sgx extension")?;
 

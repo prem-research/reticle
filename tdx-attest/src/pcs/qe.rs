@@ -4,9 +4,18 @@ use serde::Deserialize;
 use crate::pcs::tcb::{TcbLevel, TcbStatus};
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum EnclaveIdentityId {
+    Qe,
+    Qve,
+    Qae,
+    TdQe,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnclaveIdentity {
-    pub id: String,
+    pub id: EnclaveIdentityId,
     pub version: u32,
     pub issue_date: String,
     pub next_update: String,
