@@ -7,7 +7,8 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 pub type SVNs = [u8; 16];
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(transparent)]
 pub struct Fmspc(
     /// Six-byte platform identifier for family, model, stepping, platform type, and custom SKU.
     #[serde(with = "hex::serde")]
@@ -32,7 +33,8 @@ impl ToString for Fmspc {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(transparent)]
 pub struct PceId(#[serde(with = "hex::serde")] pub [u8; 2]);
 
 #[repr(C, packed)]
@@ -89,7 +91,7 @@ pub struct TdxQuoteBody {
     /// TDX module signer measurement; zero for the Intel TDX module.
     pub mrsignerseam: Sha384,
     /// SEAM module attributes, reserved as zero for the Intel TDX module.
-    pub seamsttributes: [u8; 8],
+    pub seamattributes: [u8; 8],
     /// Trust domain attribute flags, including whether debug mode is enabled.
     pub tdattributes: [u8; 8],
     /// Mask of extended CPU state features enabled for the trust domain.

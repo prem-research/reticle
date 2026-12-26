@@ -1,6 +1,6 @@
-# Client::attest_quote supplies {manifest: PodManifest, claims: TdxQuoteBody}
+# Client::attest_quote supplies {manifest: PodManifest, claims: TdxClaims}
 # after Rust verifies the quote and its manifest-bound nonce. Hardware fields
-# live under input.claims; the `seamsttributes` spelling matches the Rust type.
+# live under input.claims.
 # PodManifest has no tee_type; Client::attest selects this policy for TDX.
 #
 # ClientBuilder loads https://trustbase.prem.io/measurements.json into
@@ -33,7 +33,7 @@ allow if {
 	measurements_match
 	debug_disabled
 	svn_at_least(tee_tcb_svn_min, input.claims.tee_tcb_svn)
-	input.claims.seamsttributes == [0, 0, 0, 0, 0, 0, 0, 0]
+	input.claims.seamattributes == [0, 0, 0, 0, 0, 0, 0, 0]
 	hex_equal(zero_measurement, input.claims.mrsignerseam)
 	hex_equal(zero_measurement, input.claims.mrowner)
 	hex_equal(zero_measurement, input.claims.mrownerconfig)

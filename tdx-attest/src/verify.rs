@@ -18,10 +18,13 @@ use crate::{
         qe::{EnclaveIdentityId, QeTcbLevel},
         tcb::{TcbInfo, TcbInfoId, TcbLevel, TcbStatus, TdxModuleTcbStatus},
     },
+    verify::claims::TdxClaims,
 };
 
 #[cfg(target_family = "wasm")]
 use wasm_bindgen::prelude::*;
+
+pub mod claims;
 
 /// Verifies:
 /// 1. QE report signature
@@ -304,7 +307,7 @@ fn verify_tdx_module(body: &TdxQuoteBody, tcb_info: &TcbInfo) -> Result<TcbStatu
     }
     // QVL QuoteVerifier.cpp (d12717e3): SEAMATTRIBUTES are reserved and must
     // equal the collateral attributes and zero, regardless of the mask.
-    if body.seamsttributes != attrs || attrs != [0; 8] {
+    if body.seamattributes != attrs || attrs != [0; 8] {
         return TdxError::internal("TDX module attributes mismatch or nonzero reserved attributes");
     }
 
@@ -420,14 +423,16 @@ impl QuoteVerifier for TdxQuoteVerifier {
     type Nonce = TdxNonce;
     type Quote = TdxQuote;
 
-    fn verify<'a>(
-        &self,
-        quote: &'a TdxQuote,
-        nonce: &TdxNonce,
-    ) -> Result<&'a TdxQuoteBody, TdxError> {
+    fn verify<'a>(&self, quote: &'a TdxQuote, nonce: &TdxNonce) -> Result<TdxClaims, TdxError> {
         let tcb_levels = verify(quote, &self.collateral, nonce)?;
         tcb_levels.verify_minimum(&self.minimum_tcb_level)?;
 
-        Ok(&quote.body)
+        let claims = TdxClaims {
+            tdx_quote_body: quote.body.clone(),
+            qe_identity: self.collateral.qe_identity.clone(),
+            tcb_info: self.collateral.tcb_info.clone(),
+        };
+
+        Ok(claims)
     }
 }
