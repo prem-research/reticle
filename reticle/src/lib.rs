@@ -44,7 +44,8 @@ use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::*;
 
 use crate::{
-    httpclient::{SafeHttp, SafeHttpBuilder},
+    gateway::GatewayClient,
+    httpclient::SafeHttp,
     measurements::{MeasurementsProvider, url::UrlMeasurements},
     query::QueryParams,
     rego::{PolicyProvider, UrlPolicies},
@@ -145,13 +146,12 @@ pub struct ClientBuilder {
     /// validation
     measurements: Box<dyn MeasurementsProvider + Send>,
 
-    headers: HeaderMap,
-
     /// Whether to skip policy and reference measurement validation.
     skip_policies: bool,
     allow_mock_attestation: bool,
 
-    http_client: SafeHttpBuilder,
+    timeout: Duration,
+    authorization: Option<HeaderValue>,
 }
 
 const PREM_PCCS: &str = "https://pccs.prem.io/";
@@ -168,19 +168,25 @@ impl ClientBuilder {
             kds: Kds::new(PREM_KCDS).unwrap(),
             policies: Box::new(UrlPolicies::new(PREM_MEASUREMENTS).unwrap()),
             measurements: Box::new(UrlMeasurements::new(PREM_MEASUREMENTS).unwrap()),
-            headers: HeaderMap::default(),
             sigstore_url: PREM_MEASUREMENTS.to_string(),
             skip_policies: false,
             allow_mock_attestation: false,
-            http_client: SafeHttpBuilder::default().with_timeout(Duration::from_secs(10)), // set a good default for the reticle client
+            timeout: Duration::from_secs(10),
+            authorization: None,
         }
     }
 
-    /// Sets `Authorization` header
-    pub fn with_authorization(mut self, token: &str) -> Result<Self, AttestationError> {
-        self.headers
-            .insert("Authorization", HeaderValue::from_str(token)?);
-
+    /// Sets `Authorization` on the attestation GET only. HTTP exposes the header.
+    pub fn with_authorization(mut self, value: &str) -> Result<Self, AttestationError> {
+        if value.trim().is_empty() {
+            libattest::bail!(exposed: "empty gateway authorization");
+        }
+        if !value.is_ascii() {
+            libattest::bail!(exposed: "gateway authorization must be ASCII");
+        }
+        let mut authorization = HeaderValue::from_str(value)?;
+        authorization.set_sensitive(true);
+        self.authorization = Some(authorization);
         Ok(self)
     }
 
@@ -192,12 +198,9 @@ impl ClientBuilder {
 
     /// Timeout specified in seconds for all outgoing HTTP requests
     /// coming from this Reticle client
-    pub fn with_timeout(self, timeout: u64) -> Self {
-        let timeout = Duration::from_secs(timeout);
-        Self {
-            http_client: self.http_client.with_timeout(timeout),
-            ..self
-        }
+    pub fn with_timeout(mut self, timeout: u64) -> Self {
+        self.timeout = Duration::from_secs(timeout);
+        self
     }
 
     /// Sets custom PCS for Intel collateral server
@@ -244,7 +247,12 @@ impl ClientBuilder {
             .context("cannot build client with supplied url because it is invalid")
             .expose_error()?;
 
-        let http_client = std::mem::take(&mut self.http_client).build();
+        let gateway = self
+            .authorization
+            .take()
+            .map(|authorization| GatewayClient::authenticated(&url, authorization, self.timeout))
+            .transpose()?;
+        let http_client = SafeHttp::builder().with_timeout(self.timeout).build();
 
         // if the user has requested to skip validation
         // we don't even waste time building the validator
@@ -259,9 +267,9 @@ impl ClientBuilder {
             kds: self.kds,
             pcs: self.pcs,
             query_params: QueryParams::new(),
+            gateway: gateway.unwrap_or(GatewayClient::Anonymous(http_client)),
             policy_validator: validator,
             allow_mock_attestation: self.allow_mock_attestation,
-            http_client,
         })
     }
 }
@@ -308,11 +316,8 @@ impl ClientBuilder {
 pub struct Client {
     /// base url
     url: Url,
-    // reqwest_client: reqwest::Client,
+    gateway: GatewayClient,
     query_params: QueryParams,
-    /// Re-usable client with settings such as timeout
-    /// and possiby retries and traceability
-    http_client: SafeHttp,
     /// Sev-SNP key storage
     kds: Kds,
     /// Intel key storage
@@ -334,17 +339,7 @@ impl Client {
         &self,
         nonce: &CvmNonce,
     ) -> Result<AttestResponse, AttestationError> {
-        let url = self.url.join("/attestation/attest").unwrap();
-        let query = [("nonce", &nonce.to_hex())];
-
-        let response = self.request(url, &query).await?;
-
-        let response = AttestResponse {
-            headers: ResponseHeaders(response.headers().clone()),
-            report: response.json().await?,
-        };
-
-        Ok(response)
+        self.fetch_attestation(&self.url, nonce).await
     }
 
     fn attest_quote<'a, Q: QuoteVerifier>(
@@ -397,9 +392,22 @@ impl Client {
         response: AttestResponse,
         nonce: CvmNonce,
     ) -> Result<AttestResult, AttestationError> {
-        let mut modules = ModulesBuilder::new();
-
         let AttestResponse { report, headers } = response;
+        let modules = self.verify_report(&report, nonce).await?;
+        Ok(AttestResult {
+            attested_url: self.url.clone(),
+            manifest: report.manifest,
+            modules,
+            headers,
+        })
+    }
+
+    async fn verify_report(
+        &self,
+        report: &CvmReport,
+        nonce: CvmNonce,
+    ) -> Result<Modules, AttestationError> {
+        let mut modules = ModulesBuilder::new();
         let has_mock =
             matches!(&report.cpu, CpuReport::Mock(_)) || matches!(&report.gpu, GpuReport::Mock(_));
         if has_mock && !self.allow_mock_attestation {
@@ -468,7 +476,7 @@ impl Client {
         }
 
         // attest gpu report
-        let attested_gpus = match report.gpu {
+        let attested_gpus = match &report.gpu {
             GpuReport::Mock(evidence) => {
                 let expected = report.cpu.bind::<32>(&*nonce);
                 if evidence.as_slice() != &expected[..] {
@@ -480,7 +488,7 @@ impl Client {
             }
             GpuReport::Absent => 0,
             GpuReport::Nvidia(nvidia) => {
-                let quote = EATToken::parse(&nvidia).context("failed parsing nvidia EAT token")?;
+                let quote = EATToken::parse(nvidia).context("failed parsing nvidia EAT token")?;
                 let keychain = KeyChain::fetch_keychain().await?;
                 let verifier = NvidiaVerifier::new(keychain);
 
@@ -497,15 +505,8 @@ impl Client {
             libattest::bail!(exposed: "attested GPU count does not match the workload Init-Data");
         }
 
-        let modules = modules
+        modules
             .build()
-            .context("not enough modules were provided to complete attestation")?;
-
-        Ok(AttestResult {
-            attested_url: self.url.clone(),
-            manifest: report.manifest,
-            modules,
-            headers,
-        })
+            .context("not enough modules were provided to complete attestation")
     }
 }
