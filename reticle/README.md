@@ -164,7 +164,7 @@ An outer gateway HTTP 400 response causes `make_request()` and the function retu
 
 ### `QueryParams`
 
-Pass custom query parameters to the attestation server. The `nonce` key is reserved and will throw if used.
+Pass custom query parameters to the attestation server. The `nonce` key is reserved and will be rejected if used.
 
 ```typescript
 const query = new QueryParams()

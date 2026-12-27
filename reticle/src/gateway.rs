@@ -69,6 +69,9 @@ impl Client {
         base: &Url,
         nonce: &CvmNonce,
     ) -> libattest::Result<AttestResponse> {
+        if self.query_params.contains_key("nonce") {
+            libattest::bail!(exposed: "nonce is reserved for attestation");
+        }
         let mut url = base.join("/attestation/attest")?;
         url.query_pairs_mut()
             .extend_pairs(self.query_params.iter())

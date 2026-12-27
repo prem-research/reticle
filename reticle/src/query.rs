@@ -29,9 +29,7 @@ impl QueryParams {
         Self(Default::default())
     }
 
-    /// Appends a query parameter.
-    ///
-    /// Reserved keywords for specific queries will get overwritten
+    /// Sets a query parameter, replacing any existing value for the same key.
     pub fn with(mut self, key: &str, value: &str) -> Self {
         self.0.insert(key.to_string(), value.to_string());
         self
