@@ -257,23 +257,16 @@ impl ClientBuilder {
             .context("cannot build client with supplied url because it is invalid")
             .expose_error()?;
 
-        let gateway = self
-            .authorization
-            .take()
-            .map(|authorization| GatewayClient::authenticated(&url, authorization, self.timeout))
-            .transpose()?;
-        let http_client = SafeHttp::builder().with_timeout(self.timeout).build();
-        let validator = self
-            .cancellation
-            .run(self.build_validator(&http_client))
-            .await?;
+        let gateway = GatewayClient::new(&url, self.authorization.take())?;
+        let validator = self.cancellation.run(self.build_validator()).await?;
 
         Ok(Client {
             url,
             kds: self.kds,
             pcs: self.pcs,
             query_params: QueryParams::new(),
-            gateway: gateway.unwrap_or(GatewayClient::Anonymous(http_client)),
+            gateway,
+            timeout: self.timeout,
             cancellation: self.cancellation,
             policy_validator: validator,
             allow_mock_attestation: self.allow_mock_attestation,
@@ -288,7 +281,7 @@ impl ClientBuilder {
         self
     }
 
-    async fn build_validator(&self, client: &SafeHttp) -> libattest::Result<Option<Validator>> {
+    async fn build_validator(&self) -> libattest::Result<Option<Validator>> {
         if self.skip_policies {
             return Ok(None);
         }
@@ -297,18 +290,16 @@ impl ClientBuilder {
             .await
             .context("failed fetching sigstore verifier")?;
 
-        // fetch the rego policies and output a validator
-        // for us to inject the rest of the data
+        let client = SafeHttp::builder().with_timeout(self.timeout).build();
         let validator = self
             .policies
-            .fetch_validator(client, &sigstore)
+            .fetch_validator(&client, &sigstore)
             .await
             .context("failed fetching OPA policies from provider")?;
 
-        // fetch measurements from trustbase. these are our golden values
         let measurements = self
             .measurements
-            .fetch_measurements(client, &sigstore)
+            .fetch_measurements(&client, &sigstore)
             .await
             .context("failed fetching measurements from provider")?;
 
@@ -326,6 +317,7 @@ pub struct Client {
     /// base url
     url: Url,
     gateway: GatewayClient,
+    timeout: Duration,
     cancellation: Cancellation,
     query_params: QueryParams,
     /// Sev-SNP key storage
@@ -350,10 +342,22 @@ impl Client {
         nonce: &CvmNonce,
     ) -> Result<AttestResponse, AttestationError> {
         self.cancellation
-            .run(self.fetch_attestation(&self.url, nonce))
+            .run(self.fetch_attestation(&self.url, nonce, self.timeout))
             .await
     }
 
+    /// The optional timeout caps the report fetch, excluding verification.
+    #[cfg(target_family = "wasm")]
+    #[wasm_bindgen(js_name = attest)]
+    pub async fn attest_js(&self, get_timeout_ms: Option<u32>) -> libattest::Result<AttestResult> {
+        let timeout = get_timeout_ms
+            .map(|ms| Duration::from_millis(ms.into()).min(self.timeout))
+            .unwrap_or(self.timeout);
+        self.attest_with_timeout(timeout).await
+    }
+}
+
+impl Client {
     fn attest_quote<'a, Q: QuoteVerifier>(
         &self,
         verifier: Q,
@@ -393,10 +397,14 @@ impl Client {
     /// - Iterates through each module and performs end-to-end attestation
     /// - Returns the list of attested modules
     pub async fn attest(&self) -> Result<AttestResult, AttestationError> {
+        self.attest_with_timeout(self.timeout).await
+    }
+
+    async fn attest_with_timeout(&self, timeout: Duration) -> libattest::Result<AttestResult> {
         self.cancellation
             .run(async {
                 let nonce = CvmNonce::generate();
-                let response = self.fetch_attestation(&self.url, &nonce).await?;
+                let response = self.fetch_attestation(&self.url, &nonce, timeout).await?;
                 self.verify_attestation(response, nonce).await
             })
             .await

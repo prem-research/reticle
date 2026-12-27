@@ -71,6 +71,9 @@ const client = await new ClientBuilder(url)
   .build();
 ```
 
+On HTTP errors, `error.kind.status` contains the response status and
+`error.kind.retry_after` contains the `Retry-After` header, if present.
+
 After calling `controller.abort()`, build a new client to attest again.
 
 ### `Client`
@@ -79,7 +82,7 @@ After calling `controller.abort()`, build a new client to attest again.
 
 | Method | Returns | Description |
 |---|---|---|
-| `client.attest()` | `Promise<AttestResult>` | Full attestation of all available modules (CPU + GPU). See [What `attest()` verifies](#what-attest-verifies). |
+| `client.attest(get_timeout_ms?: number)` | `Promise<AttestResult>` | Attest all modules. The optional timeout limits the report fetch only. See [What `attest()` verifies](#what-attest-verifies). |
 | `client.set_query(query: QueryParams)` | `void` | Set custom query parameters sent with every attestation request |
 
 To pass custom query parameters, call `set_query` before attesting:

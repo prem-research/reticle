@@ -1,20 +1,39 @@
-export async function fetchAttestation(url, authorization, signal, timeout) {
+export function startAttestation(timeout) {
     const controller = new AbortController();
-    const abort = () => controller.abort();
-    if (signal?.aborted) throw new Error('Attestation cancelled');
-    signal?.addEventListener('abort', abort, { once: true });
-    const timer = setTimeout(abort, timeout);
+    const timer = setTimeout(() => controller.abort('timeout'), timeout);
+    return {
+        signal: controller.signal,
+        dispose() {
+            clearTimeout(timer);
+            controller.abort();
+        },
+    };
+}
+
+export async function fetchAttestation(handle, url, authorization) {
+    const { signal } = handle;
     try {
-        const response = await fetch(url, {
+        const options = authorization === undefined ? {} : {
             headers: { Authorization: authorization },
             credentials: 'omit', cache: 'no-store',
-            referrerPolicy: 'no-referrer', signal: controller.signal,
-        });
-        const body = new Uint8Array(await response.arrayBuffer());
-        return { ok: response.ok, headers: Array.from(response.headers), body };
-    } finally {
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', abort);
-        controller.abort();
+            referrerPolicy: 'no-referrer',
+        };
+        const response = await fetch(url, { ...options, signal });
+        handle.response = response;
+        return { status: response.status, headers: Array.from(response.headers) };
+    } catch {
+        throw signal.reason ?? 'network';
     }
 }
+
+export async function readAttestation({ response, signal }) {
+    try {
+        const bytes = await response.arrayBuffer();
+        if (signal.aborted) throw signal.reason;
+        return new Uint8Array(bytes);
+    } catch {
+        throw signal.reason ?? 'interrupted';
+    }
+}
+
+export function disposeAttestation(handle) { handle.dispose(); }

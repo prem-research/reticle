@@ -37,7 +37,9 @@ pub async fn fetch(input: JsValue, init: Option<JsValue>) -> Result<JsValue, JsV
         .get_or_try_init(async { ClientBuilder::new(origin.as_str()).build().await })
         .await?;
     let nonce = CvmNonce::generate();
-    let response = client.fetch_attestation(&origin, &nonce).await?;
+    let response = client
+        .fetch_attestation(&origin, &nonce, client.timeout)
+        .await?;
     client.verify_report(&response.report, nonce).await?;
 
     let promise = match init {

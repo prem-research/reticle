@@ -88,11 +88,22 @@ impl Cancellation {
     ) -> libattest::Result<T> {
         #[cfg(target_family = "wasm")]
         if let Some(signal) = &self.signal {
-            use libattest::AttestationError;
+            use crate::transport::{TransportError, TransportErrorKind, TransportPhase};
+            use libattest::{
+                AttestationError,
+                error::{Context, Expose},
+            };
             use wasm_bindgen::prelude::*;
 
+            let cancelled = || {
+                let error =
+                    TransportError::new(TransportErrorKind::Cancelled, TransportPhase::Request);
+                Err(AttestationError::with_root(error))
+                    .context("attestation cancelled")
+                    .expose_error()
+            };
             if signal.aborted() {
-                libattest::bail!(exposed: "attestation cancelled");
+                return cancelled();
             }
             // Dropping the operation also drops reqwest's per-fetch AbortGuard.
             let (operation, handle) = futures::future::abortable(operation);
@@ -104,7 +115,7 @@ impl Cancellation {
             let _subscription = AbortSubscription { signal, listener };
             return match operation.await {
                 Ok(value) if !signal.aborted() => value,
-                _ => AttestationError::exposed("attestation cancelled"),
+                _ => cancelled(),
             };
         }
         operation.await
