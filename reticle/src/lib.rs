@@ -8,6 +8,7 @@ pub mod ohttp;
 pub mod query;
 pub mod rego;
 pub mod sigstore;
+pub mod transport;
 
 #[cfg(test)]
 mod tests;

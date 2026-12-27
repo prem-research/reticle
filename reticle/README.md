@@ -168,6 +168,8 @@ By default, an outer gateway HTTP 400 response causes `make_request()` and the f
 
 Pass `{ gatewayErrors: true }` to the function returned by `fetch_client()` to reject with the original gateway `Response` for HTTP 400–599. Read or cancel its body.
 
+Check `error?.kind?.transport` for transport failures. Reticle never retries an OHTTP POST.
+
 ### `QueryParams`
 
 Pass custom query parameters to the attestation server. The `nonce` key is reserved and will be rejected if used.

@@ -27,7 +27,7 @@ mod middleware;
 /// - Native: sends requests through reqwest
 mod transport;
 
-use crate::AttestResult;
+use crate::{AttestResult, transport::TransportError};
 use middleware::OhttpMiddleware;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -71,14 +71,13 @@ impl AttestedHttp {
                 use middleware::MiddlewareError;
                 use reqwest_middleware::Error::Middleware;
 
-                // downcast the key error so that javascript consumer
-                // can distinguish between ohttp errors
-
-                if let Middleware(cause) = &error
-                    && let Some(MiddlewareError::Key(key)) =
-                        cause.downcast_ref::<middleware::MiddlewareError>()
-                {
-                    return AttestationError::with_root(*key);
+                if let Middleware(cause) = &error {
+                    if let Some(MiddlewareError::Key(key)) = cause.downcast_ref() {
+                        return AttestationError::with_root(*key);
+                    }
+                    if let Some(failure) = TransportError::from_source(cause.as_ref()) {
+                        return AttestationError::with_root(failure);
+                    }
                 }
 
                 AttestationError::from(error)

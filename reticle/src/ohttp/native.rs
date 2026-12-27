@@ -1,11 +1,13 @@
 //! Reqwest transport and reqwest-middleware integration.
 
-use std::{io, pin::Pin};
+use std::{error::Error, io, pin::Pin};
 
 use bytes::Bytes;
 use futures::{Stream, TryStreamExt, io::AsyncRead};
 use http::{HeaderMap, Method};
 use reqwest::Url;
+
+use crate::transport::{TransportError, TransportPhase};
 
 use super::middleware::OhttpMiddleware;
 use super::{HttpRequest, HttpResponse};
@@ -76,6 +78,21 @@ impl Provider {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+struct UploadError(io::Error);
+
+fn send_error(error: reqwest_middleware::Error) -> io::Error {
+    if let reqwest_middleware::Error::Reqwest(cause) = &error
+        && cause.is_request()
+        && !std::iter::successors(cause.source(), |&source| source.source())
+            .any(|source| source.is::<UploadError>())
+    {
+        return TransportError::from_reqwest(cause, TransportPhase::Request).into_io();
+    }
+    io::Error::other(error.without_url())
+}
+
 #[async_trait::async_trait]
 impl Middleware for OhttpReqwest {
     async fn handle(
@@ -105,15 +122,17 @@ impl Middleware for OhttpReqwest {
                 let mut outer = Request::new(Method::POST, endpoint);
                 *outer.timeout_mut() = timeout;
                 *outer.headers_mut() = headers;
-                *outer.body_mut() = Some(Body::wrap_stream(body));
-                let outer = next
-                    .run(outer, extensions)
-                    .await
-                    .map_err(io::Error::other)?;
+                *outer.body_mut() = Some(Body::wrap_stream(body.map_err(UploadError)));
+                let mut outer = next.run(outer, extensions).await.map_err(send_error)?;
+                let status = outer.status();
+                let headers = std::mem::take(outer.headers_mut());
+                let body = outer.bytes_stream().map_err(|error| {
+                    TransportError::from_reqwest(&error, TransportPhase::Response).into_io()
+                });
                 Ok(HttpResponse {
-                    status: outer.status(),
-                    headers: outer.headers().clone(),
-                    body: Box::pin(outer.bytes_stream().map_err(io::Error::other)),
+                    status,
+                    headers,
+                    body: Box::pin(body),
                 })
             })
             .await

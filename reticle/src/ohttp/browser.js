@@ -2,6 +2,7 @@
 
 // Rust converts Fetch failures to IO errors, losing the original Response.
 const gatewayErrors = new WeakMap();
+const failedStreams = new WeakSet();
 
 export function ohttpFetchClient(client) {
     return async (input, init) => {
@@ -27,7 +28,7 @@ export function ohttpReadable(source) {
         }
     };
     try {
-        return new ReadableStream({
+        const stream = new ReadableStream({
             async pull(controller) {
                 try {
                     const chunk = await source.next();
@@ -40,6 +41,7 @@ export function ohttpReadable(source) {
                     }
                 } catch (error) {
                     if (!disposed) {
+                        failedStreams.add(stream);
                         controller.error(error);
                         dispose();
                     }
@@ -47,6 +49,7 @@ export function ohttpReadable(source) {
             },
             cancel: dispose,
         }, { highWaterMark: 0 });
+        return stream;
     } catch (error) {
         dispose();
         throw error;
@@ -102,6 +105,7 @@ export function ohttpFetch(url, body, request, headers, streamingUploads = false
     const signal = gateway
         ? AbortSignal.any?.([request.signal, controller.signal]) ?? request.signal
         : controller.signal;
+    let failure;
     const dispose = () => {
         request.signal.removeEventListener('abort', abort);
         if (!gateway?.response) controller.abort();
@@ -110,14 +114,20 @@ export function ohttpFetch(url, body, request, headers, streamingUploads = false
 
     async function send() {
         // Fetch errors cannot tell us whether a POST is safe to replay.
-        const response = await fetch(url, {
-            method: 'POST',
-            body: streamingUploads ? body : await bufferBody(body, controller.signal),
-            ...(streamingUploads ? { duplex: 'half' } : {}),
-            headers,
-            redirect: 'error', credentials: 'omit', cache: 'no-store',
-            referrerPolicy: 'no-referrer', signal,
-        });
+        const upload = streamingUploads ? body : await bufferBody(body, controller.signal);
+        let response;
+        try {
+            response = await fetch(url, {
+                method: 'POST', body: upload,
+                ...(streamingUploads ? { duplex: 'half' } : {}),
+                headers,
+                redirect: 'error', credentials: 'omit', cache: 'no-store',
+                referrerPolicy: 'no-referrer', signal,
+            });
+        } catch (error) {
+            if (!failedStreams.has(body)) failure = 'network';
+            throw error;
+        }
         if (gateway && response.url === url && !response.redirected &&
             response.status >= 400 && response.status <= 599) {
             gateway.response = response;
@@ -126,10 +136,14 @@ export function ohttpFetch(url, body, request, headers, streamingUploads = false
         return response;
     }
 
-    return { response: send(), dispose };
+    return {
+        response: send(), dispose,
+        get failure() { return request.signal.aborted ? 'cancelled' : failure; },
+    };
 }
 
 export function ohttpFetchPromise(handle) { return handle.response; }
+export function ohttpFetchFailure(handle) { return handle.failure; }
 export function ohttpAbortFetch(handle) { handle.dispose(); }
 export function ohttpCancelStream(stream) { stream.cancel().catch(() => {}); }
 export function ohttpGetReader(stream) { return stream.getReader(); }

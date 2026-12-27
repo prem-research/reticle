@@ -21,7 +21,7 @@ const RESPONSE_TYPE: &str = "message/ohttp-chunked-res";
 pub(super) enum MiddlewareError {
     #[error(transparent)]
     Key(#[from] OhttpKeyError),
-    #[error(transparent)]
+    #[error("{0}")]
     Io(#[from] io::Error),
 }
 
