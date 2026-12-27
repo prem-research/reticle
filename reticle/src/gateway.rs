@@ -93,7 +93,10 @@ impl Client {
             GatewayClient::Authenticated {
                 authorization,
                 timeout_ms,
-            } => return browser::fetch(url, authorization, *timeout_ms).await,
+            } => {
+                let signal = self.cancellation.signal.clone();
+                return browser::fetch(url, authorization, signal, *timeout_ms).await;
+            }
         };
         let ok = response.status().is_success();
         let headers = std::mem::take(response.headers_mut());
@@ -119,7 +122,7 @@ fn decode(ok: bool, headers: HeaderMap, body: &[u8]) -> libattest::Result<Attest
 #[cfg(target_family = "wasm")]
 mod browser {
     use super::*;
-    use web_sys::js_sys::Uint8Array;
+    use web_sys::{AbortSignal, js_sys::Uint8Array};
 
     #[wasm_bindgen(module = "/src/gateway.js")]
     extern "C" {
@@ -127,6 +130,7 @@ mod browser {
         async fn fetch_attestation(
             url: &str,
             authorization: &str,
+            signal: Option<AbortSignal>,
             timeout: u32,
         ) -> Result<JsValue, JsValue>;
     }
@@ -142,9 +146,10 @@ mod browser {
     pub(super) async fn fetch(
         url: Url,
         authorization: &HeaderValue,
+        signal: Option<AbortSignal>,
         timeout_ms: u32,
     ) -> libattest::Result<AttestResponse> {
-        let response = fetch_attestation(url.as_str(), authorization.to_str()?, timeout_ms)
+        let response = fetch_attestation(url.as_str(), authorization.to_str()?, signal, timeout_ms)
             .await
             .map_err(|_| AttestationError::new("gateway request failed"))?;
         let reply: Reply = serde_wasm_bindgen::from_value(response)

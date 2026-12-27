@@ -45,7 +45,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::{
     gateway::GatewayClient,
-    httpclient::SafeHttp,
+    httpclient::{Cancellation, SafeHttp},
     measurements::{MeasurementsProvider, url::UrlMeasurements},
     query::QueryParams,
     rego::{PolicyProvider, UrlPolicies},
@@ -152,6 +152,7 @@ pub struct ClientBuilder {
 
     timeout: Duration,
     authorization: Option<HeaderValue>,
+    cancellation: Cancellation,
 }
 
 const PREM_PCCS: &str = "https://pccs.prem.io/";
@@ -173,6 +174,7 @@ impl ClientBuilder {
             allow_mock_attestation: false,
             timeout: Duration::from_secs(10),
             authorization: None,
+            cancellation: Cancellation::default(),
         }
     }
 
@@ -188,6 +190,13 @@ impl ClientBuilder {
         authorization.set_sensitive(true);
         self.authorization = Some(authorization);
         Ok(self)
+    }
+
+    /// The signal applies to `build()` and every attestation on this client.
+    #[cfg(target_family = "wasm")]
+    pub fn with_abort_signal(mut self, signal: web_sys::AbortSignal) -> Self {
+        self.cancellation.signal = Some(signal);
+        self
     }
 
     /// Sets custom KDS for AMD collateral server
@@ -253,14 +262,10 @@ impl ClientBuilder {
             .map(|authorization| GatewayClient::authenticated(&url, authorization, self.timeout))
             .transpose()?;
         let http_client = SafeHttp::builder().with_timeout(self.timeout).build();
-
-        // if the user has requested to skip validation
-        // we don't even waste time building the validator
-        let validator = if !self.skip_policies {
-            Some(self.build_validator(&http_client).await?)
-        } else {
-            None
-        };
+        let validator = self
+            .cancellation
+            .run(self.build_validator(&http_client))
+            .await?;
 
         Ok(Client {
             url,
@@ -268,6 +273,7 @@ impl ClientBuilder {
             pcs: self.pcs,
             query_params: QueryParams::new(),
             gateway: gateway.unwrap_or(GatewayClient::Anonymous(http_client)),
+            cancellation: self.cancellation,
             policy_validator: validator,
             allow_mock_attestation: self.allow_mock_attestation,
         })
@@ -281,9 +287,11 @@ impl ClientBuilder {
         self
     }
 
-    /// Helper method to fetch the required collateral and
-    /// build a rego policy validator for the builder
-    async fn build_validator(&self, client: &SafeHttp) -> libattest::Result<Validator> {
+    async fn build_validator(&self, client: &SafeHttp) -> libattest::Result<Option<Validator>> {
+        if self.skip_policies {
+            return Ok(None);
+        }
+
         let sigstore = sigstore::fetch_sigstore(&self.sigstore_url)
             .await
             .context("failed fetching sigstore verifier")?;
@@ -308,7 +316,7 @@ impl ClientBuilder {
             .build()
             .context("failed building the rego engine")?;
 
-        Ok(validator)
+        Ok(Some(validator))
     }
 }
 
@@ -317,6 +325,7 @@ pub struct Client {
     /// base url
     url: Url,
     gateway: GatewayClient,
+    cancellation: Cancellation,
     query_params: QueryParams,
     /// Sev-SNP key storage
     kds: Kds,
@@ -339,7 +348,9 @@ impl Client {
         &self,
         nonce: &CvmNonce,
     ) -> Result<AttestResponse, AttestationError> {
-        self.fetch_attestation(&self.url, nonce).await
+        self.cancellation
+            .run(self.fetch_attestation(&self.url, nonce))
+            .await
     }
 
     fn attest_quote<'a, Q: QuoteVerifier>(
@@ -381,10 +392,13 @@ impl Client {
     /// - Iterates through each module and performs end-to-end attestation
     /// - Returns the list of attested modules
     pub async fn attest(&self) -> Result<AttestResult, AttestationError> {
-        let nonce = CvmNonce::generate();
-        let response = self.request_attestation(&nonce).await?;
-
-        self.verify_attestation(response, nonce).await
+        self.cancellation
+            .run(async {
+                let nonce = CvmNonce::generate();
+                let response = self.fetch_attestation(&self.url, &nonce).await?;
+                self.verify_attestation(response, nonce).await
+            })
+            .await
     }
 
     async fn verify_attestation(

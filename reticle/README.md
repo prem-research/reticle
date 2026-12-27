@@ -60,14 +60,18 @@ sigstore-signed OPA policies and the signed `measurements.json` catalog from
 Trustbase, so a client is ready to verify as soon as it is built.
 
 ```typescript
+const controller = new AbortController();
 const client = await new ClientBuilder(url)
   .with_authorization("Bearer <token>")  // optional: set Authorization header
+  .with_abort_signal(controller.signal)  // optional: cancel build() and attestation
   .with_kds(new Kds(kdsUrl))             // optional: custom AMD KDS cache
   .with_pcs(new Pcs(pcsUrl))             // optional: custom Intel PCS cache
   .with_policies_url(policiesUrl)        // optional: custom OPA policies index URL
   .with_measurements_url(trustbaseUrl)   // optional: custom Trustbase measurements URL
   .build();
 ```
+
+After calling `controller.abort()`, build a new client to attest again.
 
 ### `Client`
 
