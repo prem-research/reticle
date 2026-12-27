@@ -1,6 +1,20 @@
 // Browser IO bridge; framing, encryption, and authentication remain in Rust.
+
+// Rust converts Fetch failures to IO errors, losing the original Response.
+const gatewayErrors = new WeakMap();
+
 export function ohttpFetchClient(client) {
-    return async (input, init) => client.make_request(new Request(input, init));
+    return async (input, init) => {
+        const request = new Request(input, init);
+        if (init?.gatewayErrors !== true) return client.make_request(request);
+        const gateway = {};
+        gatewayErrors.set(request, gateway);
+        try {
+            return await client.make_request(request);
+        } catch (error) {
+            throw gateway.response ?? error;
+        }
+    };
 }
 
 export function ohttpReadable(source) {
@@ -79,33 +93,40 @@ export function ohttpFetch(url, body, request, headers, streamingUploads = false
             throw new TypeError('This browser does not support streaming Fetch uploads');
         }
     }
+    const gateway = gatewayErrors.get(request);
     const controller = new AbortController();
     const abort = () => controller.abort(request.signal.reason);
     request.signal.addEventListener('abort', abort, { once: true });
     if (request.signal.aborted) abort();
+    // An opted-in error body can outlive the Rust fetch guard.
+    const signal = gateway
+        ? AbortSignal.any?.([request.signal, controller.signal]) ?? request.signal
+        : controller.signal;
     const dispose = () => {
         request.signal.removeEventListener('abort', abort);
-        controller.abort();
+        if (!gateway?.response) controller.abort();
         ohttpCancelStream(body);
     };
-    try {
-        return {
-            // Buffer before the first network attempt: Fetch errors cannot safely
-            // tell us whether a POST reached the server and is safe to replay.
-            response: (async () => fetch(url, {
-                method: 'POST',
-                body: streamingUploads ? body : await bufferBody(body, controller.signal),
-                ...(streamingUploads ? { duplex: 'half' } : {}),
-                headers,
-                redirect: 'error', credentials: 'omit', cache: 'no-store',
-                referrerPolicy: 'no-referrer', signal: controller.signal,
-            }))(),
-            dispose,
-        };
-    } catch (error) {
-        dispose();
-        throw error;
+
+    async function send() {
+        // Fetch errors cannot tell us whether a POST is safe to replay.
+        const response = await fetch(url, {
+            method: 'POST',
+            body: streamingUploads ? body : await bufferBody(body, controller.signal),
+            ...(streamingUploads ? { duplex: 'half' } : {}),
+            headers,
+            redirect: 'error', credentials: 'omit', cache: 'no-store',
+            referrerPolicy: 'no-referrer', signal,
+        });
+        if (gateway && response.url === url && !response.redirected &&
+            response.status >= 400 && response.status <= 599) {
+            gateway.response = response;
+            throw new TypeError('OHTTP gateway rejected the request');
+        }
+        return response;
     }
+
+    return { response: send(), dispose };
 }
 
 export function ohttpFetchPromise(handle) { return handle.response; }

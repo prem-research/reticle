@@ -145,7 +145,9 @@ async fn send(
     request: &Request,
     streaming_uploads: bool,
 ) -> io::Result<HttpResponse> {
-    let body = readable(OhttpByteSource::new(body)).map_err(js_error)?;
+    let upload = OhttpByteSource::new(body);
+    let upload_abort = upload.abort.clone();
+    let body = readable(upload).map_err(js_error)?;
     let handle = start_fetch(
         endpoint.as_str(),
         &body,
@@ -160,6 +162,8 @@ async fn send(
     let guard = FetchGuard(handle);
     let outer: web_sys::Response = JsFuture::from(fetch_promise(&guard.0))
         .await
+        // Fetch can still hold the upload lock when it returns an early gateway error.
+        .inspect_err(|_| upload_abort.abort())
         .map_err(js_error)?
         .dyn_into()
         .map_err(js_error)?;
