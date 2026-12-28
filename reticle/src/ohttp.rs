@@ -72,8 +72,17 @@ impl AttestedHttp {
                 use reqwest_middleware::Error::Middleware;
 
                 if let Middleware(cause) = &error {
-                    if let Some(MiddlewareError::Key(key)) = cause.downcast_ref() {
-                        return AttestationError::with_root(*key);
+                    if let Some(middleware) = cause.downcast_ref::<MiddlewareError>() {
+                        match middleware {
+                            MiddlewareError::Key(key) => {
+                                return AttestationError::with_root(*key);
+                            }
+                            MiddlewareError::Io(error) => {
+                                if let Some(failure) = TransportError::from_io(error) {
+                                    return AttestationError::with_root(failure);
+                                }
+                            }
+                        }
                     }
                     if let Some(failure) = TransportError::from_source(cause.as_ref()) {
                         return AttestationError::with_root(failure);
