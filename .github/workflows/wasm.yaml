@@ -63,8 +63,8 @@ jobs:
                   path: |
                       ${{ env.SYSROOT }}
                   key:
-                      ${{ runner.os }}-${{ hashFiles('./attestation-sdk/.git/HEAD',
-                      './.devcontainer/Dockerfile') }}
+                      ${{ runner.os }}-libnvat-${{ hashFiles('Makefile',
+                      'toolchain-x86_64-linux-gnu.cmake', '.devcontainer/Dockerfile') }}
             - name: build libnvat
               if: steps.cache.outputs.cache-hit != 'true'
               env:
@@ -75,7 +75,7 @@ jobs:
                   name: x86_64-sysroot
                   path: ${{ env.SYSROOT }}
             - name: list sysroot
-              run: apt update && apt install -y tree && tree ${{ env.SYSROOT }}
+              run: find "${{ env.SYSROOT }}" -maxdepth 2 | sort
 
     clippy:
         name: Run cargo check/clippy on all targets
