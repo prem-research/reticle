@@ -239,7 +239,13 @@ jobs:
                   rm .npmrc || true
                   npm config set @prem-research:registry https://npm.pkg.github.com -L project
                   echo '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' >> .npmrc
-                  jq --arg name "@prem-research/`jq -r '.name' package.json.tmpl`" '.name = $name' package.json.tmpl > package.json
+                  name="@prem-research/$(jq -r .name package.json.tmpl)"
+                  version="$(jq -r .version package.json.tmpl)"
+                  if [ "$(npm view "$name@$version" version --registry=https://npm.pkg.github.com 2>/dev/null)" = "$version" ]; then
+                      echo "$name@$version is already published"
+                      exit 0
+                  fi
+                  jq --arg name "$name" '.name = $name' package.json.tmpl > package.json
                   npm publish --registry=https://npm.pkg.github.com
               env:
                   NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -253,7 +259,13 @@ jobs:
                   cd reticle/pkg
                   rm .npmrc || true
                   npm config set @premai:registry https://registry.npmjs.org -L project
-                  jq --arg name "@premai/`jq -r '.name' package.json.tmpl`" '.name = $name' package.json.tmpl > package.json
+                  name="@premai/$(jq -r .name package.json.tmpl)"
+                  version="$(jq -r .version package.json.tmpl)"
+                  if [ "$(npm view "$name@$version" version 2>/dev/null)" = "$version" ]; then
+                      echo "$name@$version is already published"
+                      exit 0
+                  fi
+                  jq --arg name "$name" '.name = $name' package.json.tmpl > package.json
                   NPM_CONFIG_PROVENANCE=false npm publish --access public
 
     attestation-server:
