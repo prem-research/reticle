@@ -43,12 +43,13 @@ pub(super) struct GatewayClient {
 
 impl GatewayClient {
     pub(super) fn new(url: &Url, authorization: Option<HeaderValue>) -> libattest::Result<Self> {
-        if authorization.is_some()
-            && (!matches!(url.scheme(), "http" | "https")
-                || !url.username().is_empty()
-                || url.password().is_some())
-        {
-            libattest::bail!(exposed: "authorization requires HTTP(S) without URL credentials");
+        if authorization.is_some() {
+            if !matches!(url.scheme(), "http" | "https") {
+                libattest::bail!(exposed: "authorization requires an HTTP(S) URL");
+            }
+            if !url.username().is_empty() || url.password().is_some() {
+                libattest::bail!(exposed: "authorization URL must not contain credentials");
+            }
         }
         Ok(Self {
             #[cfg(not(target_family = "wasm"))]
