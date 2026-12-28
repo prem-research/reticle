@@ -167,8 +167,11 @@ COPY --from=sysroot-builder /x86_64-sysroot /
 
 FROM sysroot-builder AS development
 
-RUN rustup target add \
-    ${RUST_TARGET}
+COPY rust-toolchain.toml /tmp/rust-toolchain.toml
+RUN cd /tmp \
+    && cargo --version \
+    && rustup default "$(rustup show active-toolchain | awk '{print $1}')" \
+    && rm rust-toolchain.toml
 
 RUN \
     curl -fsSL https://download.docker.com/linux/debian/gpg \
