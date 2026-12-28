@@ -74,3 +74,67 @@ impl Deref for SafeHttp {
         &self.client
     }
 }
+
+#[derive(Default)]
+pub(super) struct Cancellation {
+    #[cfg(target_family = "wasm")]
+    pub(super) signal: Option<web_sys::AbortSignal>,
+}
+
+impl Cancellation {
+    pub(super) async fn run<T>(
+        &self,
+        operation: impl Future<Output = libattest::Result<T>>,
+    ) -> libattest::Result<T> {
+        #[cfg(target_family = "wasm")]
+        if let Some(signal) = &self.signal {
+            use crate::transport::{TransportError, TransportErrorKind, TransportPhase};
+            use libattest::{
+                AttestationError,
+                error::{Context, Expose},
+            };
+            use wasm_bindgen::prelude::*;
+
+            let cancelled = || {
+                let error =
+                    TransportError::new(TransportErrorKind::Cancelled, TransportPhase::Request);
+                Err(AttestationError::with_root(error))
+                    .context("attestation cancelled")
+                    .expose_error()
+            };
+            if signal.aborted() {
+                return cancelled();
+            }
+            // Dropping the operation also drops reqwest's per-fetch AbortGuard.
+            let (operation, handle) = futures::future::abortable(operation);
+            let listener = Closure::<dyn Fn()>::new(move || handle.abort());
+            let callback = listener.as_ref().unchecked_ref();
+            signal
+                .add_event_listener_with_callback("abort", callback)
+                .map_err(|_| AttestationError::new("cannot observe abort signal"))?;
+            let _subscription = AbortSubscription { signal, listener };
+            return match operation.await {
+                Ok(value) if !signal.aborted() => value,
+                _ => cancelled(),
+            };
+        }
+        operation.await
+    }
+}
+
+#[cfg(target_family = "wasm")]
+struct AbortSubscription<'a> {
+    signal: &'a web_sys::AbortSignal,
+    listener: wasm_bindgen::closure::Closure<dyn Fn()>,
+}
+
+#[cfg(target_family = "wasm")]
+impl Drop for AbortSubscription<'_> {
+    fn drop(&mut self) {
+        use wasm_bindgen::JsCast;
+        let callback = self.listener.as_ref().unchecked_ref();
+        let _ = self
+            .signal
+            .remove_event_listener_with_callback("abort", callback);
+    }
+}

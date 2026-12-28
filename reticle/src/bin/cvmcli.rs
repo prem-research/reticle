@@ -180,8 +180,12 @@ async fn main() -> Result<()> {
         builder = builder.with_mock_attestation();
     }
 
+    let origin = reqwest::Url::parse(&args.api_url)
+        .context("invalid attestation URL")?
+        .origin()
+        .ascii_serialization();
     if matches!(args.output, OutputFormat::Text) {
-        print_connecting(&args.api_url, theme);
+        print_connecting(&origin, theme);
     }
     let started_at = Instant::now();
     let client = builder
@@ -214,7 +218,7 @@ async fn main() -> Result<()> {
             println!(
                 "{}",
                 render_report(
-                    &args.api_url,
+                    &origin,
                     &report,
                     result.modules(),
                     result.headers(),

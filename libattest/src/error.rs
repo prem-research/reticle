@@ -75,6 +75,10 @@ impl Display for AttestationError {
 }
 
 impl AttestationError {
+    pub fn downcast_ref<T: Display + std::fmt::Debug + Send + Sync + 'static>(&self) -> Option<&T> {
+        self.error.downcast_ref()
+    }
+
     pub fn new<E>(error: E) -> Self
     where
         E: Send + Display + std::fmt::Debug + Sync + 'static,

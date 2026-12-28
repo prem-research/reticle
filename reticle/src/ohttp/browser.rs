@@ -21,6 +21,7 @@ use super::codec::invalid;
 use super::middleware::OhttpMiddleware;
 use super::{AttestedHttp, HttpRequest, HttpResponse};
 use crate::AttestResult;
+use crate::transport::{TransportError, TransportPhase};
 
 pub(super) type ByteStream = Pin<Box<dyn Stream<Item = io::Result<Bytes>>>>;
 pub(super) type Reader = Pin<Box<dyn AsyncRead>>;
@@ -43,6 +44,8 @@ extern "C" {
     ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(js_name = ohttpFetchPromise)]
     fn fetch_promise(handle: &JsValue) -> Promise;
+    #[wasm_bindgen(js_name = ohttpFetchFailure)]
+    fn fetch_failure(handle: &JsValue) -> JsValue;
     #[wasm_bindgen(js_name = ohttpAbortFetch)]
     fn abort_fetch(handle: &JsValue);
     #[wasm_bindgen(js_name = ohttpCancelStream)]
@@ -145,7 +148,9 @@ async fn send(
     request: &Request,
     streaming_uploads: bool,
 ) -> io::Result<HttpResponse> {
-    let body = readable(OhttpByteSource::new(body)).map_err(js_error)?;
+    let upload = OhttpByteSource::new(body);
+    let upload_abort = upload.abort.clone();
+    let body = readable(upload).map_err(js_error)?;
     let handle = start_fetch(
         endpoint.as_str(),
         &body,
@@ -160,7 +165,9 @@ async fn send(
     let guard = FetchGuard(handle);
     let outer: web_sys::Response = JsFuture::from(fetch_promise(&guard.0))
         .await
-        .map_err(js_error)?
+        // Fetch can still hold the upload lock when it returns an early gateway error.
+        .inspect_err(|_| upload_abort.abort())
+        .map_err(|error| guard.error(error, TransportPhase::Request))?
         .dyn_into()
         .map_err(js_error)?;
     let status = StatusCode::from_u16(outer.status()).map_err(invalid)?;
@@ -197,6 +204,16 @@ async fn finish_response(mut decoded: HttpResponse, method: Method) -> io::Resul
 
 struct FetchGuard(JsValue);
 
+impl FetchGuard {
+    fn error(&self, error: JsValue, phase: TransportPhase) -> io::Error {
+        let failure = fetch_failure(&self.0);
+        if failure.is_undefined() && phase == TransportPhase::Request {
+            return js_error(error);
+        }
+        TransportError::from_fetch(failure, phase).into_io()
+    }
+}
+
 impl Drop for FetchGuard {
     fn drop(&mut self) {
         abort_fetch(&self.0);
@@ -205,7 +222,7 @@ impl Drop for FetchGuard {
 
 struct BrowserReader {
     raw: JsValue,
-    _fetch: Option<FetchGuard>,
+    fetch: Option<FetchGuard>,
 }
 
 impl Drop for BrowserReader {
@@ -220,10 +237,16 @@ fn body_stream(body: JsValue, fetch: Option<FetchGuard>) -> io::Result<ByteStrea
     }
     let reader = BrowserReader {
         raw: get_reader(&body).map_err(js_error)?,
-        _fetch: fetch,
+        fetch,
     };
     Ok(Box::pin(stream::try_unfold(reader, |reader| async move {
-        let value = JsFuture::from(read(&reader.raw)).await.map_err(js_error)?;
+        let value =
+            JsFuture::from(read(&reader.raw))
+                .await
+                .map_err(|error| match &reader.fetch {
+                    Some(guard) => guard.error(error, TransportPhase::Response),
+                    None => js_error(error),
+                })?;
         if value.is_undefined() {
             return Ok(None);
         }
@@ -304,7 +327,10 @@ impl OhttpByteSource {
         future_to_promise(async move {
             match stream.lock().await.next().await {
                 Some(Ok(bytes)) => Ok(Uint8Array::from(bytes.as_ref()).into()),
-                Some(Err(error)) => Err(JsValue::from_str(&error.to_string())),
+                Some(Err(error)) => Err(match TransportError::from_io(&error) {
+                    Some(transport) => libattest::AttestationError::with_root(transport).into(),
+                    None => JsValue::from_str(&error.to_string()),
+                }),
                 None => Ok(JsValue::UNDEFINED),
             }
         })

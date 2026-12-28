@@ -60,8 +60,10 @@ sigstore-signed OPA policies and the signed `measurements.json` catalog from
 Trustbase, so a client is ready to verify as soon as it is built.
 
 ```typescript
+const controller = new AbortController();
 const client = await new ClientBuilder(url)
   .with_authorization("Bearer <token>")  // optional: set Authorization header
+  .with_abort_signal(controller.signal)  // optional: cancel build() and attestation
   .with_kds(new Kds(kdsUrl))             // optional: custom AMD KDS cache
   .with_pcs(new Pcs(pcsUrl))             // optional: custom Intel PCS cache
   .with_policies_url(policiesUrl)        // optional: custom OPA policies index URL
@@ -69,13 +71,18 @@ const client = await new ClientBuilder(url)
   .build();
 ```
 
+On HTTP errors, `error.kind.status` contains the response status and
+`error.kind.retry_after` contains the `Retry-After` header, if present.
+
+After calling `controller.abort()`, build a new client to attest again.
+
 ### `Client`
 
 #### High-level (recommended)
 
 | Method | Returns | Description |
 |---|---|---|
-| `client.attest()` | `Promise<AttestResult>` | Full attestation of all available modules (CPU + GPU). See [What `attest()` verifies](#what-attest-verifies). |
+| `client.attest(get_timeout_ms?: number)` | `Promise<AttestResult>` | Attest all modules. The optional timeout limits the report fetch only. See [What `attest()` verifies](#what-attest-verifies). |
 | `client.set_query(query: QueryParams)` | `void` | Set custom query parameters sent with every attestation request |
 
 To pass custom query parameters, call `set_query` before attesting:
@@ -160,11 +167,15 @@ const response = await tunnel.fetch_client()(new Request(backendUrl), {
 
 The client sets the outer `Content-Type` and `Accept` to the OHTTP media types. For cross-origin browser requests, the gateway's CORS policy must allow the supplied header names.
 
-An outer gateway HTTP 400 response causes `make_request()` and the function returned by `fetch_client()` to reject with `error.kind === OhttpKeyError.InvalidKey`. Import `OhttpKeyError` from the package to check this value. This classification uses the outer status code alone. Decrypted backend responses retain their own HTTP status.
+By default, an outer gateway HTTP 400 response causes `make_request()` and the function returned by `fetch_client()` to reject with `error.kind === OhttpKeyError.InvalidKey`. This classification uses the outer status code alone. Decrypted backend responses retain their own HTTP status.
+
+Pass `{ gatewayErrors: true }` to the function returned by `fetch_client()` to reject with the original gateway `Response` for HTTP 400–599. Read or cancel its body.
+
+Check `error?.kind?.transport` for transport failures. Reticle never retries an OHTTP POST.
 
 ### `QueryParams`
 
-Pass custom query parameters to the attestation server. The `nonce` key is reserved and will throw if used.
+Pass custom query parameters to the attestation server. The `nonce` key is reserved and will be rejected if used.
 
 ```typescript
 const query = new QueryParams()

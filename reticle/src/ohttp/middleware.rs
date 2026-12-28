@@ -35,8 +35,7 @@ pub(super) struct OhttpMiddleware {
 impl fmt::Debug for OhttpMiddleware {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OhttpMiddleware")
-            .field("endpoint", &self.endpoint)
-            .field("key_config", &self.key_config)
+            .field("origin", &self.endpoint.origin().ascii_serialization())
             .finish_non_exhaustive()
     }
 }

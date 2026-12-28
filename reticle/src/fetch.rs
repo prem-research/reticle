@@ -1,62 +1,59 @@
 use async_once_cell::OnceCell;
-use libattest::{
-    bail,
-    error::{AttestationError, Context},
-};
+use attestation_protocol::report::CvmNonce;
+use libattest::{bail, error::Context};
 use reqwest::Url;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{Request, js_sys::Promise};
+use web_sys::{
+    Request,
+    js_sys::{self, Promise},
+};
+
+use crate::{Client, ClientBuilder};
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(js_namespace = console)]
-    fn log(s: &str);
+    #[wasm_bindgen(js_namespace = globalThis, js_name = fetch)]
+    fn js_fetch(input: &Request) -> Promise;
 
     #[wasm_bindgen(js_namespace = globalThis, js_name = fetch)]
-    fn js_fetch(input: &JsValue) -> Promise;
-
-    #[wasm_bindgen(js_namespace = globalThis, js_name = fetch)]
-    fn js_fetch_with_init(input: &JsValue, init: &JsValue) -> Promise;
+    fn js_fetch_with_init(input: &Request, init: &JsValue) -> Promise;
 }
 
-static FETCH_CLIENT: OnceCell<crate::Client> = OnceCell::new();
+static FETCH_CLIENT: OnceCell<Client> = OnceCell::new();
 
 #[wasm_bindgen(js_name = fetch)]
 pub async fn fetch(input: JsValue, init: Option<JsValue>) -> Result<JsValue, JsValue> {
-    // Extract the URL from the input (it may be a Request object or a string)
-    let mut url = extract_url(&input)?;
+    let request = if let Some(url) = input.as_string() {
+        Request::new_with_str(&url)?
+    } else {
+        input
+            .dyn_into::<Request>()
+            .map_err(|_| js_sys::TypeError::new("expected a URL or Request"))?
+    };
 
-    // extract root of url
-    url.set_path("/");
-
+    let origin = fetch_origin(&request)?;
     let client = FETCH_CLIENT
-        .get_or_try_init(async { crate::ClientBuilder::new(url.as_str()).build().await })
+        .get_or_try_init(async { ClientBuilder::new(origin.as_str()).build().await })
         .await?;
+    let nonce = CvmNonce::generate();
+    let response = client
+        .fetch_attestation(&origin, &nonce, client.timeout)
+        .await?;
+    client.verify_report(&response.report, nonce).await?;
 
-    // Build the attestation client and perform full attestation
-    client.attest().await?;
-
-    // --- Actual fetch ---
     let promise = match init {
-        None => js_fetch(&input),
-        Some(init) => js_fetch_with_init(&input, &init),
+        None => js_fetch(&request),
+        Some(init) => js_fetch_with_init(&request, &init),
     };
 
     JsFuture::from(promise).await
 }
 
-/// Extract the URL string from a fetch input, which may be a `Request` object or a plain string.
-fn extract_url(input: &JsValue) -> Result<Url, AttestationError> {
-    let url = if let Some(url) = input.as_string() {
-        url
-    } else if let Some(request) = input.dyn_ref::<Request>() {
-        request.url()
-    } else {
-        bail!("could not convert request to url")
-    };
-
-    let url = Url::parse(&url).context("failed parsing url from fetch request")?;
-
-    Ok(url)
+fn fetch_origin(request: &Request) -> libattest::Result<Url> {
+    let url = Url::parse(&request.url()).context("failed parsing url from fetch request")?;
+    if !matches!(url.scheme(), "http" | "https") {
+        bail!(exposed: "fetch requires an HTTP(S) URL");
+    }
+    Ok(url.join("/")?)
 }
