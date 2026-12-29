@@ -1,8 +1,8 @@
+ARG SYSROOT=/x86_64-sysroot
 FROM mcr.microsoft.com/devcontainers/rust:2-bookworm AS sysroot-builder
 
-ENV TARGET_TRIPLE=x86_64-linux-
-ENV RUST_TARGET=x86_64-unknown-linux-gnu
-ENV OPENSSL_TARGET=linux-generic64
+ARG SYSROOT
+ENV SYSROOT=${SYSROOT}
 ENV OPENSSL_VER=3.5.3
 ENV ZLIB_VER=1.3.2
 ENV CURL_VER=8.7.1
@@ -14,8 +14,8 @@ ENV TPM2TSS_VER=4.1.3
 
 RUN apt-get update \
     && apt-get install -qyy --no-install-recommends \
-    gcc-x86-64-linux-gnu \
-    g++-x86-64-linux-gnu \
+    gcc \
+    g++ \
     pkg-config \
     make \
     autoconf \
@@ -29,10 +29,7 @@ RUN apt-get update \
     libtool
 # libltdl-dev \
 
-ENV SYSROOT="/x86_64-sysroot"
-ENV PKG_CONFIG_ALLOW_CROSS=1
 ENV PKG_CONFIG_PATH="${SYSROOT}/lib/pkgconfig:${SYSROOT}/share/pkgconfig"
-ENV PKG_CONFIG_SYSROOT_DIR="$SYSROOT"
 ENV LD_LIBRARY_PATH="${SYSROOT}/lib"
 
 RUN wget \
@@ -41,9 +38,9 @@ RUN wget \
     && cd /tmp \
     && tar xvf /tmp/openssl-${OPENSSL_VER}.tar.gz \
     && cd openssl-${OPENSSL_VER} \
-    && ./Configure ${OPENSSL_TARGET} \
+    && ./Configure \
     --prefix=${SYSROOT} \
-    --cross-compile-prefix=${TARGET_TRIPLE}gnu- \
+    --libdir=lib \
     && make -j$(nproc) \
     && make install \
     && rm -rf \
@@ -56,7 +53,7 @@ RUN wget \
     && cd /tmp \
     && tar xvf zlib-${ZLIB_VER}.tar.gz \
     && cd zlib-${ZLIB_VER} \
-    && CC=${TARGET_TRIPLE}gnu-gcc CHOST=${TARGET_TRIPLE} ./configure --prefix=${SYSROOT} \
+    && ./configure --prefix=${SYSROOT} \
     && make -j$(nproc) \
     && make install \
     && rm -rf /tmp/zlib-${ZLIB_VER} /tmp/zlib-${ZLIB_VER}.tar.gz
@@ -69,7 +66,6 @@ RUN wget \
     && cd curl-${CURL_VER} \
     && CPPFLAGS="-I${SYSROOT}/include" LDFLAGS="-L${SYSROOT}/lib" ./configure \
     --prefix=${SYSROOT} \
-    --host=${TARGET_TRIPLE}gnu \
     --with-ssl=${SYSROOT} \
     --with-ca-bundle=/etc/ssl/certs/ca-certificates.crt \
     --disable-ldap \
@@ -85,7 +81,7 @@ RUN \
     && cd /tmp \
     && tar xvf libtool-${LIBTOOL_VER}.tar.gz \
     && cd libtool-${LIBTOOL_VER} \
-    && ./configure --prefix=${SYSROOT} --host=${TARGET_TRIPLE}gnu \
+    && ./configure --prefix=${SYSROOT} \
     && make -j$(nproc) \
     && make install \
     && rm -rf /tmp/libtool-${LIBTOOL_VER} /tmp/libtool-${LIBTOOL_VER}.tar.gz
@@ -97,7 +93,6 @@ RUN \
     && cd /tmp/libxml2 \
     && CFLAGS=-fPIC ./autogen.sh \
     --prefix=${SYSROOT} \
-    --host=${TARGET_TRIPLE}gnu \
     --enable-static --disable-shared \
     --with-lzma=no --with-zlib=no \
     && PATH="${SYSROOT}/bin:$PATH" make -j$(nproc) \
@@ -109,7 +104,7 @@ RUN \
     /tmp/libxslt \
     && cd /tmp/libxslt \
     && ./autogen.sh \
-    --prefix=${SYSROOT} --host=${TARGET_TRIPLE}gnu \
+    --prefix=${SYSROOT} \
     --with-python=no --enable-shared --enable-static \
     && make -j$(nproc) \
     && make install \
@@ -123,7 +118,7 @@ RUN \
     && tar xvf xmlsec1-${XMLSEC_VER}.tar.gz \
     && cd xmlsec1-${XMLSEC_VER} \
     && ./configure \
-    --prefix=${SYSROOT} --host=${TARGET_TRIPLE}gnu \
+    --prefix=${SYSROOT} \
     --with-libltdl=${SYSROOT} --enable-static \
     --enable-crypto-dl=no --with-default-crypto=openssl --with-openssl=${SYSROOT} \
     && make -j$(nproc) \
@@ -141,15 +136,12 @@ RUN \
     && cd tpm2-tss-${TPM2TSS_VER} \
     && CFLAGS=-fPIC ./configure \
     --prefix=${SYSROOT} \
-    --host=${TARGET_TRIPLE}gnu \
     --with-crypto=ossl \
     --disable-fapi \
     --disable-policy \
     --disable-doxygen-doc \
     --enable-static \
     --enable-shared \
-    CC=/usr/bin/${TARGET_TRIPLE}gnu-gcc \
-    CXX=/usr/bin/${TARGET_TRIPLE}gnu-g++ \
     && make -j$(nproc) \
     && make install \
     && test -f ${SYSROOT}/lib/libtss2-esys.a \
@@ -163,12 +155,12 @@ RUN \
     && rm -rf /tmp/tpm2-tss-${TPM2TSS_VER} /tmp/tpm2-tss-${TPM2TSS_VER}.tar.gz
 
 FROM scratch AS sysroot-export
-COPY --from=sysroot-builder /x86_64-sysroot /
+ARG SYSROOT
+COPY --from=sysroot-builder ${SYSROOT}/ /
 
 FROM sysroot-builder AS development
 
-RUN rustup target add \
-    ${RUST_TARGET}
+RUN chown -R vscode:vscode "${SYSROOT}"
 
 RUN \
     curl -fsSL https://download.docker.com/linux/debian/gpg \

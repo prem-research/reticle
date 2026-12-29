@@ -8,7 +8,13 @@ LOCAL_SYSROOT := sysroot
 LOCAL_SYSROOT_STAMP := $(LOCAL_SYSROOT)/.complete
 SYSROOT ?= $(abspath $(LOCAL_SYSROOT))
 NVAT_SDK_DIR ?= $(SYSROOT)/.nvidia-attestation-sdk
+RUST_TARGET ?= host-tuple
 
+ifeq ($(shell uname -m),x86_64)
+NVAT_CMAKE_TOOLCHAIN := -DCMAKE_TOOLCHAIN_FILE=$(CURDIR)/toolchain-x86_64-linux-gnu.cmake
+endif
+
+# The SDK lists OpenSSL before static libcurl; retain it for libcurl's references.
 nvidia-cpp-sdk:
 	mkdir -p "$(SYSROOT)"
 	git clone \
@@ -25,8 +31,11 @@ nvidia-cpp-sdk:
 	PKG_CONFIG_PATH="$(SYSROOT)/lib/pkgconfig:$(SYSROOT)/share/pkgconfig" \
 	cmake -S . -B build \
 		-DUSE_SYSTEM_DEPS=ON \
-		-DCMAKE_TOOLCHAIN_FILE=$(CURDIR)/toolchain-x86_64-linux-gnu.cmake \
+		$(NVAT_CMAKE_TOOLCHAIN) \
+		-DCMAKE_PREFIX_PATH="$(SYSROOT)" \
 		-DCMAKE_INSTALL_PREFIX="$(SYSROOT)" \
+		-DCMAKE_INSTALL_LIBDIR=lib \
+		-DCMAKE_SHARED_LINKER_FLAGS="-Wl,--no-as-needed" \
 		-DCMAKE_FIND_LIBRARY_SUFFIXES=".a" \
 		-DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=$${CMAKE_FIND_ROOT_PATH_MODE_INCLUDE:-} \
 	&& cmake --build build -j$(CMAKE_JOBS) \
@@ -39,7 +48,7 @@ bins:
 	# tmp fix
 	#([ ! -f /usr/local/include/nvat.h ] && sudo cp $${SYSROOT:-/usr/local}/include/nvat.h /usr/local/include) || true
 
-	cargo build --target x86_64-unknown-linux-gnu --release \
+	cargo build --target $(RUST_TARGET) --release \
 		$(if $(PACKAGE),-p $(PACKAGE),) \
 		$(if $(FEATURES),--no-default-features --features "$(FEATURES)",)
 

@@ -105,6 +105,16 @@ make clean-sysroot
 
 ## Development
 
+### Dev container
+
+The dev container builds locally for the Docker host, with native support on
+both AMD64 and ARM64. In Zed, choose **Open in Container** or run
+`zed --dev-container .` from the repository root. In VS Code, use
+**Dev Containers: Rebuild and Reopen in Container**.
+
+Run `make nvidia-cpp-sdk` inside the container before building packages that
+use `libnvat`.
+
 ### Testing the WASM SDK locally
 
 1. Build the WASM package:
