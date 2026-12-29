@@ -25,6 +25,8 @@ console.log("CPU:", result.modules().cpu());   // CpuModule.Sev, CpuModule.Tdx o
 console.log("GPU:", result.modules().gpu());   // GpuModule.Nvidia or undefined
 ```
 
+To send requests using the attested gateway key, use [OHTTP Fetch](#ohttp-fetch-with-attestedhttp).
+
 ## API
 
 ### Mock attestation
@@ -142,7 +144,16 @@ Returned by `client.attest()`.
 - `.get(name: string)` → `string | undefined`
 - `.keys()` → `string[]`
 
-### `AttestedHttp`
+### OHTTP Fetch with `AttestedHttp`
+
+Create an `AttestedHttp` tunnel from the verified `AttestResult`, then call `fetch_client()` to send application requests through the OHTTP gateway:
+
+```typescript
+import { AttestedHttp } from "@premai/reticle";
+
+const ohttpFetch = new AttestedHttp(result).fetch_client();
+const response = await ohttpFetch(backendUrl);
+```
 
 Use `new_with_gateway_headers` to set headers on every outer POST to the OHTTP gateway. The gateway can read these headers. Headers passed to the Fetch call are encrypted with the inner request.
 

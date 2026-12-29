@@ -1,6 +1,4 @@
 // pub mod client;
-#[cfg(target_family = "wasm")]
-pub mod fetch;
 pub mod gateway;
 pub mod httpclient;
 pub mod measurements;
