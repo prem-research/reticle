@@ -122,6 +122,31 @@ Remove the cached local sysroot with:
 make clean-sysroot
 ```
 
+### Cross-compiling x86_64
+
+Cross-compilation is independent of the dev container: any environment with the
+x86_64 cross toolchain installed can produce x86_64 artifacts, for example on
+an ARM64 host or CI runner. Build the sysroot libraries with
+`--host=x86_64-linux-gnu` / `--cross-compile-prefix=x86_64-linux-gnu-`, then
+set:
+
+```bash
+export TARGET_TRIPLE=x86_64-linux-
+export RUST_TARGET=x86_64-unknown-linux-gnu
+export OPENSSL_TARGET=linux-generic64
+export SYSROOT=/x86_64-sysroot
+export PKG_CONFIG_ALLOW_CROSS=1
+export PKG_CONFIG_PATH="$SYSROOT/lib/pkgconfig:$SYSROOT/share/pkgconfig"
+export PKG_CONFIG_SYSROOT_DIR="$SYSROOT"
+export LD_LIBRARY_PATH="$SYSROOT/lib"
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=/usr/bin/x86_64-linux-gnu-gcc
+```
+
+These variables are only needed for cross-compilation; native dev containers
+do not require them. Cross-compiled x86_64 binaries may need to be run or tested
+on an x86_64 host (or in an emulated AMD64 dev container). The CI workflow uses
+the x86_64 variables on its x86_64 runners.
+
 ## Development
 
 ### Dev container
