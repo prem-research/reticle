@@ -13,7 +13,7 @@ NVAT_CMAKE_TOOLCHAIN := -DCMAKE_TOOLCHAIN_FILE=$(CURDIR)/toolchain-x86_64-linux-
 
 check-x86_64:
 	@test "$$(uname -m)" = x86_64 || { \
-		echo "error: libnvat and attestation-server require x86_64; use the emulated amd64 devcontainer for full-stack development" >&2; \
+		echo "error: libnvat and attestation-server require an x86_64 architecture; use an x86_64 host or an emulated amd64 container for full-stack and production builds" >&2; \
 		exit 1; \
 	}
 

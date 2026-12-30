@@ -62,7 +62,8 @@ Includes an attestation server serving REST APIs and a portable SDK with support
 SDK (`nvat`/`libnvat`) used by `attestation-server` for GPU attestation is
 x86_64-only and cannot be compiled on ARM64. On ARM64, `attestation-server`
 builds and runs with CPU attestation modules, but NVIDIA GPU attestation is
-unavailable.
+unavailable. Production builds of `nvat`/`libnvat` and `attestation-server`
+with NVIDIA support require an x86_64 architecture.
 
 ## Build
 
@@ -137,9 +138,10 @@ support).
 On ARM64, native development is supported for the portable Rust crates and
 WASM. `nvat`/`libnvat` cannot be compiled on ARM64, so `make nvidia-cpp-sdk`,
 `make sysroot`, and `make attestation-server-image` fail with an explanatory
-error. For full-stack work, including NVIDIA GPU attestation, use an emulated
-AMD64 dev container: add `--platform=linux/amd64` to both the build options and
-run arguments in `.devcontainer/devcontainer.json`:
+error. For full-stack work or production builds, including NVIDIA GPU
+attestation, use an x86_64 host or an emulated AMD64 dev container: add
+`--platform=linux/amd64` to both the build options and run arguments in
+`.devcontainer/devcontainer.json`:
 
 ```json
 "build": {
