@@ -1,3 +1,4 @@
+# The path is kept as /x86_64-sysroot for compatibility; its contents are built for the host architecture.
 ARG SYSROOT=/x86_64-sysroot
 FROM mcr.microsoft.com/devcontainers/rust:2-bookworm AS sysroot-builder
 
@@ -160,7 +161,7 @@ COPY --from=sysroot-builder ${SYSROOT}/ /
 
 FROM sysroot-builder AS development
 
-RUN chown -R vscode:vscode "${SYSROOT}"
+RUN chmod -R a+rwX "${SYSROOT}"
 
 RUN \
     curl -fsSL https://download.docker.com/linux/debian/gpg \

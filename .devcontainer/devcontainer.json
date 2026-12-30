@@ -2,12 +2,8 @@
     "name": "Rust",
     "build": {
         "dockerfile": "Dockerfile",
-        "target": "development",
-        "args": {
-            "SYSROOT": "/opt/reticle-sysroot"
-        }
+        "target": "development"
     },
-    "updateRemoteUserUID": false,
     "customizations": {
         "vscode": {
             "extensions": [
