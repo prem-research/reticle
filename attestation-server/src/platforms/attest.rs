@@ -51,7 +51,8 @@ impl<'r> FromRequest<'r> for CpuAttestation<'r> {
 pub enum GpuAttestation<'a> {
     #[cfg(target_arch = "x86_64")]
     Nvidia(&'a State<SdkHandle>),
-    Absent,
+    // Keeps the lifetime parameter used when Nvidia is compiled out on other architectures.
+    Absent(std::marker::PhantomData<&'a ()>),
 }
 
 #[rocket::async_trait]
@@ -65,7 +66,7 @@ impl<'r> FromRequest<'r> for GpuAttestation<'r> {
         if let Some(nvidia) = State::get(req.rocket()) {
             return Outcome::Success(GpuAttestation::Nvidia(nvidia));
         }
-        Outcome::Success(GpuAttestation::Absent)
+        Outcome::Success(GpuAttestation::Absent(std::marker::PhantomData))
     }
 }
 
@@ -140,7 +141,7 @@ pub async fn attest(
     };
 
     let gpu_report = match gpu {
-        GpuAttestation::Absent => GpuReport::Absent,
+        GpuAttestation::Absent(_) => GpuReport::Absent,
         #[cfg(target_arch = "x86_64")]
         GpuAttestation::Nvidia(sdk) => {
             let nonce = cpu_report.bind(nonce);
