@@ -74,8 +74,20 @@ impl ModuleDetector {
     }
 
     fn detect_gpu(&self) -> Option<GpuModule> {
-        self.path_exists(Self::NVIDIA_PATH)
-            .then_some(GpuModule::Nvidia)
+        if !self.path_exists(Self::NVIDIA_PATH) {
+            return None;
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        {
+            Some(GpuModule::Nvidia)
+        }
+
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            log::warn!("NVIDIA GPU detected, but NVIDIA attestation is only supported on x86_64");
+            None
+        }
     }
 
     pub fn detect(&self) -> anyhow::Result<Modules> {
