@@ -1,4 +1,4 @@
-.PHONY: nvidia-cpp-sdk bins wasm clean sysroot attestation-server-image clean-sysroot
+.PHONY: check-x86_64 nvidia-cpp-sdk bins wasm clean sysroot attestation-server-image clean-sysroot
 
 CMAKE_JOBS ?= $$(nproc)
 DOCKER ?= docker
@@ -9,13 +9,16 @@ LOCAL_SYSROOT_STAMP := $(LOCAL_SYSROOT)/.complete
 SYSROOT ?= $(abspath $(LOCAL_SYSROOT))
 NVAT_SDK_DIR ?= $(SYSROOT)/.nvidia-attestation-sdk
 RUST_TARGET ?= host-tuple
-
-ifeq ($(shell uname -m),x86_64)
 NVAT_CMAKE_TOOLCHAIN := -DCMAKE_TOOLCHAIN_FILE=$(CURDIR)/toolchain-x86_64-linux-gnu.cmake
-endif
+
+check-x86_64:
+	@test "$$(uname -m)" = x86_64 || { \
+		echo "error: libnvat and attestation-server require x86_64; use the emulated amd64 devcontainer for full-stack development" >&2; \
+		exit 1; \
+	}
 
 # The SDK lists OpenSSL before static libcurl; retain it for libcurl's references.
-nvidia-cpp-sdk:
+nvidia-cpp-sdk: check-x86_64
 	mkdir -p "$(SYSROOT)"
 	git clone \
 		-b main \
@@ -58,7 +61,7 @@ bins:
 wasm:
 	wasm-pack build reticle
 
-sysroot: $(LOCAL_SYSROOT_STAMP)
+sysroot: check-x86_64 $(LOCAL_SYSROOT_STAMP)
 
 $(LOCAL_SYSROOT_STAMP): .devcontainer/Dockerfile Makefile
 	rm -rf "$(LOCAL_SYSROOT)"
@@ -72,7 +75,7 @@ $(LOCAL_SYSROOT_STAMP): .devcontainer/Dockerfile Makefile
 	$(MAKE) nvidia-cpp-sdk SYSROOT="$(abspath $(LOCAL_SYSROOT))"
 	touch "$@"
 
-attestation-server-image: $(LOCAL_SYSROOT_STAMP)
+attestation-server-image: check-x86_64 $(LOCAL_SYSROOT_STAMP)
 	env -u SYSROOT \
 		PKG_CONFIG_SYSROOT_DIR= \
 		PKG_CONFIG_PATH="$(abspath $(LOCAL_SYSROOT))/lib/pkgconfig:$(abspath $(LOCAL_SYSROOT))/share/pkgconfig" \
