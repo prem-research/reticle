@@ -1,8 +1,19 @@
-# The path is kept as /x86_64-sysroot for compatibility; its contents are built for the host architecture.
+# The path is kept as /x86_64-sysroot for compatibility.
 ARG SYSROOT=/x86_64-sysroot
+# Leave empty to build the sysroot for the host architecture. Set these to
+# cross-compile an x86_64 sysroot on another host, for example on ARM64:
+#   TARGET_TRIPLE=x86_64-linux-
+#   OPENSSL_TARGET=linux-generic64
+#   RUST_TARGET=x86_64-unknown-linux-gnu
+ARG TARGET_TRIPLE=
+ARG OPENSSL_TARGET=
+ARG RUST_TARGET=
 FROM mcr.microsoft.com/devcontainers/rust:2-bookworm AS sysroot-builder
 
 ARG SYSROOT
+ARG TARGET_TRIPLE
+ARG OPENSSL_TARGET
+ARG RUST_TARGET
 ENV SYSROOT=${SYSROOT}
 ENV OPENSSL_VER=3.5.3
 ENV ZLIB_VER=1.3.2
@@ -27,7 +38,12 @@ RUN apt-get update \
     libclang-dev \
     pkgconf \
     acl \
-    libtool
+    libtool \
+    && if [ -n "${TARGET_TRIPLE}" ]; then \
+        apt-get install -qyy --no-install-recommends \
+            "gcc-${TARGET_TRIPLE}gnu" \
+            "g++-${TARGET_TRIPLE}gnu"; \
+    fi
 # libltdl-dev \
 
 ENV PKG_CONFIG_PATH="${SYSROOT}/lib/pkgconfig:${SYSROOT}/share/pkgconfig"
@@ -39,9 +55,10 @@ RUN wget \
     && cd /tmp \
     && tar xvf /tmp/openssl-${OPENSSL_VER}.tar.gz \
     && cd openssl-${OPENSSL_VER} \
-    && ./Configure \
+    && ./Configure ${OPENSSL_TARGET} \
     --prefix=${SYSROOT} \
     --libdir=lib \
+    ${TARGET_TRIPLE:+--cross-compile-prefix=${TARGET_TRIPLE}gnu-} \
     && make -j$(nproc) \
     && make install \
     && rm -rf \
@@ -54,7 +71,12 @@ RUN wget \
     && cd /tmp \
     && tar xvf zlib-${ZLIB_VER}.tar.gz \
     && cd zlib-${ZLIB_VER} \
-    && ./configure --prefix=${SYSROOT} \
+    && if [ -n "${TARGET_TRIPLE}" ]; then \
+        CC="${TARGET_TRIPLE}gnu-gcc" CHOST="${TARGET_TRIPLE}gnu" \
+            ./configure --prefix=${SYSROOT}; \
+    else \
+        ./configure --prefix=${SYSROOT}; \
+    fi \
     && make -j$(nproc) \
     && make install \
     && rm -rf /tmp/zlib-${ZLIB_VER} /tmp/zlib-${ZLIB_VER}.tar.gz
@@ -67,6 +89,7 @@ RUN wget \
     && cd curl-${CURL_VER} \
     && CPPFLAGS="-I${SYSROOT}/include" LDFLAGS="-L${SYSROOT}/lib" ./configure \
     --prefix=${SYSROOT} \
+    ${TARGET_TRIPLE:+--host=${TARGET_TRIPLE}gnu} \
     --with-ssl=${SYSROOT} \
     --with-ca-bundle=/etc/ssl/certs/ca-certificates.crt \
     --disable-ldap \
@@ -83,6 +106,7 @@ RUN \
     && tar xvf libtool-${LIBTOOL_VER}.tar.gz \
     && cd libtool-${LIBTOOL_VER} \
     && ./configure --prefix=${SYSROOT} \
+    ${TARGET_TRIPLE:+--host=${TARGET_TRIPLE}gnu} \
     && make -j$(nproc) \
     && make install \
     && rm -rf /tmp/libtool-${LIBTOOL_VER} /tmp/libtool-${LIBTOOL_VER}.tar.gz
@@ -94,6 +118,7 @@ RUN \
     && cd /tmp/libxml2 \
     && CFLAGS=-fPIC ./autogen.sh \
     --prefix=${SYSROOT} \
+    ${TARGET_TRIPLE:+--host=${TARGET_TRIPLE}gnu} \
     --enable-static --disable-shared \
     --with-lzma=no --with-zlib=no \
     && PATH="${SYSROOT}/bin:$PATH" make -j$(nproc) \
@@ -106,6 +131,7 @@ RUN \
     && cd /tmp/libxslt \
     && ./autogen.sh \
     --prefix=${SYSROOT} \
+    ${TARGET_TRIPLE:+--host=${TARGET_TRIPLE}gnu} \
     --with-python=no --enable-shared --enable-static \
     && make -j$(nproc) \
     && make install \
@@ -120,6 +146,7 @@ RUN \
     && cd xmlsec1-${XMLSEC_VER} \
     && ./configure \
     --prefix=${SYSROOT} \
+    ${TARGET_TRIPLE:+--host=${TARGET_TRIPLE}gnu} \
     --with-libltdl=${SYSROOT} --enable-static \
     --enable-crypto-dl=no --with-default-crypto=openssl --with-openssl=${SYSROOT} \
     && make -j$(nproc) \
@@ -135,8 +162,11 @@ RUN \
     && cd /tmp \
     && tar xvf tpm2-tss-${TPM2TSS_VER}.tar.gz \
     && cd tpm2-tss-${TPM2TSS_VER} \
-    && CFLAGS=-fPIC ./configure \
+    && CC=${TARGET_TRIPLE:+${TARGET_TRIPLE}gnu-}gcc \
+    CXX=${TARGET_TRIPLE:+${TARGET_TRIPLE}gnu-}g++ \
+    CFLAGS=-fPIC ./configure \
     --prefix=${SYSROOT} \
+    ${TARGET_TRIPLE:+--host=${TARGET_TRIPLE}gnu} \
     --with-crypto=ossl \
     --disable-fapi \
     --disable-policy \
@@ -160,6 +190,9 @@ ARG SYSROOT
 COPY --from=sysroot-builder ${SYSROOT}/ /
 
 FROM sysroot-builder AS development
+
+ARG RUST_TARGET
+RUN if [ -n "${RUST_TARGET}" ]; then rustup target add "${RUST_TARGET}"; fi
 
 RUN chmod -R a+rwX "${SYSROOT}"
 

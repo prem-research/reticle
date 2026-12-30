@@ -55,15 +55,17 @@ Includes an attestation server serving REST APIs and a portable SDK with support
 |---|---|---|
 | Rust crates and WASM (`libattest`, `snp-attest`, `tdx-attest`, `azure-attest`, `nvidia-attest`, `attestation-protocol`, `reticle`) | ✅ | ✅ |
 | `attestation-server` CPU modules | ✅ | ✅ |
-| `attestation-server` NVIDIA GPU module | ✅ | ❌ |
-| `nvat` / `libnvat`, `make nvidia-cpp-sdk`, `make sysroot`, `make attestation-server-image` | ✅ | ❌ |
+| `attestation-server` NVIDIA GPU module | ✅ | ❌ native (✅ cross-compiled for x86_64) |
+| `nvat` / `libnvat`, `make nvidia-cpp-sdk`, `make sysroot`, `make attestation-server-image` | ✅ | ❌ native (✅ with x86_64 cross toolchain) |
 
 `nvidia-attest` is pure Rust and builds on both architectures. The NVIDIA C++
 SDK (`nvat`/`libnvat`) used by `attestation-server` for GPU attestation is
-x86_64-only and cannot be compiled on ARM64. On ARM64, `attestation-server`
-builds and runs with CPU attestation modules, but NVIDIA GPU attestation is
-unavailable. Production builds of `nvat`/`libnvat` and `attestation-server`
-with NVIDIA support require an x86_64 architecture.
+x86_64-only and cannot be compiled natively on ARM64. On ARM64,
+`attestation-server` builds and runs with CPU attestation modules, but NVIDIA
+GPU attestation is unavailable. Production builds of `nvat`/`libnvat` and
+`attestation-server` with NVIDIA support require an x86_64 target, either on an
+x86_64 host, in an emulated AMD64 container, or via the x86_64 cross toolchain
+(see [Cross-compiling x86_64](#cross-compiling-x86_64)).
 
 ## Build
 
@@ -108,8 +110,9 @@ make attestation-server-image
 ```
 
 This first builds and caches the required runtime libraries in the gitignored
-`./sysroot` directory, then tags the image as `attestation-server:local`.
-Override the image name as needed:
+`./sysroot` directory, then tags the image as `attestation-server:local`. On a
+non-x86_64 host with the x86_64 cross toolchain installed, it cross-compiles the
+server and builds a `linux/amd64` image. Override the image name as needed:
 
 ```bash
 make attestation-server-image \
@@ -126,7 +129,52 @@ make clean-sysroot
 
 Cross-compilation is independent of the dev container: any environment with the
 x86_64 cross toolchain installed can produce x86_64 artifacts, for example on
-an ARM64 host or CI runner. Build the sysroot libraries with
+an ARM64 host or CI runner. On non-x86_64 hosts, the Makefile automatically uses
+the cross toolchain when `x86_64-linux-gnu-gcc`, `x86_64-linux-gnu-g++`, and
+`x86_64-linux-gnu-ar` are available: `make sysroot` forwards the Dockerfile
+cross build arguments, `make nvidia-cpp-sdk` builds with the x86_64 CMake
+toolchain and cross Rust/linker environment, and `make attestation-server-image`
+builds the server for `x86_64-unknown-linux-gnu` and packages it as a
+`linux/amd64` image.
+
+Install the prerequisites on Debian/Ubuntu ARM64 hosts:
+
+```bash
+sudo apt-get install gcc-x86-64-linux-gnu g++-x86-64-linux-gnu
+rustup target add x86_64-unknown-linux-gnu
+```
+
+The dev container Dockerfile builds its sysroot for the host architecture by
+default, but accepts build arguments to cross-compile an x86_64 sysroot:
+
+| Build argument | Value for x86_64 |
+|---|---|
+| `TARGET_TRIPLE` | `x86_64-linux-` |
+| `OPENSSL_TARGET` | `linux-generic64` |
+| `RUST_TARGET` | `x86_64-unknown-linux-gnu` |
+
+To use a cross-compiling x86_64 dev container on ARM64, add those arguments to
+the build and the cross environment variables to `.devcontainer/devcontainer.json`:
+
+```json
+"build": {
+    "dockerfile": "Dockerfile",
+    "target": "development",
+    "args": {
+        "TARGET_TRIPLE": "x86_64-linux-",
+        "OPENSSL_TARGET": "linux-generic64",
+        "RUST_TARGET": "x86_64-unknown-linux-gnu"
+    }
+},
+"containerEnv": {
+    "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER": "/usr/bin/x86_64-linux-gnu-gcc",
+    "PKG_CONFIG_ALLOW_CROSS": "1",
+    "PKG_CONFIG_PATH": "/x86_64-sysroot/lib/pkgconfig:/x86_64-sysroot/share/pkgconfig",
+    "PKG_CONFIG_SYSROOT_DIR": "/x86_64-sysroot"
+}
+```
+
+Outside the dev container, build the sysroot libraries with
 `--host=x86_64-linux-gnu` / `--cross-compile-prefix=x86_64-linux-gnu-`, then
 set:
 
@@ -144,8 +192,12 @@ export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=/usr/bin/x86_64-linux-gnu-gc
 
 These variables are only needed for cross-compilation; native dev containers
 do not require them. Cross-compiled x86_64 binaries may need to be run or tested
-on an x86_64 host (or in an emulated AMD64 dev container). The CI workflow uses
-the x86_64 variables on its x86_64 runners.
+on an x86_64 host (or in an emulated AMD64 dev container). Building the
+`linux/amd64` server image on ARM64 also requires Docker support for emulated
+AMD64 builds (for example QEMU/binfmt on Linux). The CI workflow uses the x86_64
+variables on its x86_64 runners. `make check-x86_64` accepts either an x86_64
+host or an installed x86_64 cross toolchain, and fails with an explanatory error
+otherwise.
 
 ## Development
 
@@ -161,12 +213,14 @@ packages that use `libnvat` (including `attestation-server` with NVIDIA
 support).
 
 On ARM64, native development is supported for the portable Rust crates and
-WASM. `nvat`/`libnvat` cannot be compiled on ARM64, so `make nvidia-cpp-sdk`,
-`make sysroot`, and `make attestation-server-image` fail with an explanatory
-error. For full-stack work or production builds, including NVIDIA GPU
-attestation, use an x86_64 host or an emulated AMD64 dev container: add
-`--platform=linux/amd64` to both the build options and run arguments in
-`.devcontainer/devcontainer.json`:
+WASM. `nvat`/`libnvat` cannot be compiled natively on ARM64, so in the default
+native container `make nvidia-cpp-sdk`, `make sysroot`, and
+`make attestation-server-image` fail unless the container is built with the
+x86_64 cross build arguments (see
+[Cross-compiling x86_64](#cross-compiling-x86_64)). For full-stack runtime work
+or production builds, including NVIDIA GPU attestation, use an x86_64 host or an
+emulated AMD64 dev container: add `--platform=linux/amd64` to both the build
+options and run arguments in `.devcontainer/devcontainer.json`:
 
 ```json
 "build": {
