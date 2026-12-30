@@ -49,6 +49,21 @@ Includes an attestation server serving REST APIs and a portable SDK with support
 - `wasm-pack` (for WASM builds)
 - Optional: `libtss2-dev` (for AMD SEV-SNP with Hyper-V support)
 
+## Architecture support
+
+| Component | AMD64 | ARM64 |
+|---|---|---|
+| Rust crates and WASM (`libattest`, `snp-attest`, `tdx-attest`, `azure-attest`, `nvidia-attest`, `attestation-protocol`, `reticle`) | ✅ | ✅ |
+| `attestation-server` CPU modules | ✅ | ✅ |
+| `attestation-server` NVIDIA GPU module | ✅ | ❌ |
+| `nvat` / `libnvat`, `make nvidia-cpp-sdk`, `make sysroot`, `make attestation-server-image` | ✅ | ❌ |
+
+`nvidia-attest` is pure Rust and builds on both architectures. The NVIDIA C++
+SDK (`nvat`/`libnvat`) used by `attestation-server` for GPU attestation is
+x86_64-only and cannot be compiled on ARM64. On ARM64, `attestation-server`
+builds and runs with CPU attestation modules, but NVIDIA GPU attestation is
+unavailable.
+
 ## Build
 
 ### NVIDIA C++ SDK
@@ -65,6 +80,9 @@ the local `./sysroot` directory without `sudo`.
 ```bash
 make bins
 ```
+
+This builds for the host architecture. On ARM64, `attestation-server` is built
+without the NVIDIA GPU module.
 
 Optionally build a specific package or feature set:
 
@@ -107,13 +125,33 @@ make clean-sysroot
 
 ### Dev container
 
-The dev container builds locally for the Docker host, with native support on
-both AMD64 and ARM64. In Zed, choose **Open in Container** or run
+The dev container builds its sysroot natively for the Docker host, with native
+support on both AMD64 and ARM64. In Zed, choose **Open in Container** or run
 `zed --dev-container .` from the repository root. In VS Code, use
 **Dev Containers: Rebuild and Reopen in Container**.
 
-Run `make nvidia-cpp-sdk` inside the container before building packages that
-use `libnvat`.
+On AMD64, run `make nvidia-cpp-sdk` inside the container before building
+packages that use `libnvat` (including `attestation-server` with NVIDIA
+support).
+
+On ARM64, native development is supported for the portable Rust crates and
+WASM. `nvat`/`libnvat` cannot be compiled on ARM64, so `make nvidia-cpp-sdk`,
+`make sysroot`, and `make attestation-server-image` fail with an explanatory
+error. For full-stack work, including NVIDIA GPU attestation, use an emulated
+AMD64 dev container: add `--platform=linux/amd64` to both the build options and
+run arguments in `.devcontainer/devcontainer.json`:
+
+```json
+"build": {
+    "dockerfile": "Dockerfile",
+    "target": "development",
+    "options": ["--platform=linux/amd64"]
+},
+"runArgs": ["--platform=linux/amd64"]
+```
+
+Alternatively, set `DOCKER_DEFAULT_PLATFORM=linux/amd64` when launching the dev
+container. Emulation supports the x86_64-only components but is slower.
 
 ### Testing the WASM SDK locally
 
