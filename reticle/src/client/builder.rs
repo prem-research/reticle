@@ -141,16 +141,7 @@ impl ClientBuilder {
         self,
         signal: Option<web_sys::AbortSignal>,
     ) -> Result<Client, AttestationError> {
-        use libattest::error::root::Root;
-
-        let job = async move { self.build().await };
-
-        if let Some(signal) = signal {
-            let signal = super::cancellation::Aborter::new(signal);
-            signal.run(job).await.js_root()?
-        } else {
-            job.await
-        }
+        super::cancellation::with_abort(signal, self.build()).await
     }
 }
 

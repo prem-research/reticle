@@ -1,3 +1,4 @@
+use libattest::error::AttestationError;
 use thiserror::Error;
 use wasm_bindgen::prelude::*;
 
@@ -10,30 +11,27 @@ use web_sys::{AbortSignal, js_sys::Function};
 /// javascript error matching
 pub struct Aborted;
 
-pub struct Aborter {
-    signal: AbortSignal,
-}
+pub(super) async fn with_abort<T>(
+    signal: Option<AbortSignal>,
+    future: impl Future<Output = Result<T, AttestationError>>,
+) -> Result<T, AttestationError> {
+    let Some(signal) = signal else {
+        return future.await;
+    };
 
-impl Aborter {
-    pub fn new(signal: AbortSignal) -> Self {
-        Self { signal }
+    // The browser does not replay abort events for newly attached listeners.
+    if signal.aborted() {
+        return Err(AttestationError::with_root(Aborted));
     }
 
-    pub async fn run<T>(&self, future: impl Future<Output = T>) -> Result<T, Aborted> {
-        // browser doesn't reply events so we check
-        // if it already is aborted before starting
-        if self.signal.aborted() {
-            return Err(Aborted);
-        }
+    let (future, handle) = futures::future::abortable(future);
+    let closure = Closure::<dyn Fn()>::new(move || handle.abort());
+    let callback = closure.as_ref().unchecked_ref();
+    let _guard = CallbackGuard::register(&signal, callback);
 
-        let (fut, handle) = futures::future::abortable(future);
-
-        let closure = Closure::<dyn Fn()>::new(move || handle.abort());
-        let closure = closure.as_ref().unchecked_ref();
-
-        let _guard = CallbackGuard::register(&self.signal, &closure);
-        fut.await.map_err(|_| Aborted)
-    }
+    future
+        .await
+        .map_err(|_| AttestationError::with_root(Aborted))?
 }
 
 struct CallbackGuard<'a> {

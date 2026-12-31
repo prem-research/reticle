@@ -73,20 +73,20 @@ impl Client {
         &self,
         signal: Option<AbortSignal>,
     ) -> Result<AttestResult, AttestationError> {
-        use libattest::error::root::Root;
+        cancellation::with_abort(signal, self.attest()).await
+    }
 
-        let job = async move { self.attest().await };
-
-        if let Some(signal) = signal {
-            let signal = cancellation::Aborter::new(signal);
-            signal.run(job).await.js_root()?
-        } else {
-            job.await
-        }
+    #[wasm_bindgen(js_name = request_attestation)]
+    /// Requests a unified attestation report, with optional cancellation.
+    pub async fn _js_request_attestation(
+        &self,
+        nonce: &CvmNonce,
+        signal: Option<AbortSignal>,
+    ) -> Result<AttestResponse, AttestationError> {
+        cancellation::with_abort(signal, self.request_attestation(nonce)).await
     }
 }
 
-#[cfg_attr(target_family = "wasm", wasm_bindgen)]
 impl Client {
     /// Request unified `CvmReport` attestation from endpoint
     pub async fn request_attestation(
