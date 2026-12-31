@@ -1,4 +1,11 @@
-use super::*;
+use attestation_protocol::{
+    bind::Bind,
+    modules::{CpuModule, GpuModule},
+    report::{CpuReport, CvmNonce, CvmReport, GpuReport, manifest::PodManifest},
+};
+use reqwest::header::HeaderMap;
+
+use super::{AttestResponse, Client, ClientBuilder, ResponseHeaders};
 
 fn mock_attestation() -> (AttestResponse, CvmNonce) {
     let nonce = CvmNonce::from([42; 64]);
@@ -24,14 +31,6 @@ async fn client() -> Client {
         .build()
         .await
         .unwrap()
-}
-
-#[test]
-fn enabling_mock_attestation_preserves_policy_validation() {
-    let builder = ClientBuilder::new("http://localhost:8000").with_mock_attestation();
-
-    assert!(builder.allow_mock_attestation);
-    assert!(!builder.skip_policies);
 }
 
 #[tokio::test]

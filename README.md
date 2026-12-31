@@ -236,6 +236,18 @@ container. Emulation supports the x86_64-only components but is slower.
 
 ### Testing the WASM SDK locally
 
+For WASM editing in a Zed dev container, open `zed: open project settings` and
+merge the contents of `profiles` → `Reticle WASM` → `settings` from
+[`.zed/wasm-profile.json`](.zed/wasm-profile.json) into the top level of
+`.zed/settings.json`. Zed doesn't forward the active user profile to the
+container's language server. To switch back to native analysis, remove that
+Rust Analyzer override from project settings.
+
+Outside a container, merge the profile into your user settings and select it
+with `settings profile selector: toggle`. Both setups target
+`wasm32-unknown-unknown` and scope Cargo checks to the `reticle` library. The
+checks require Clang on `PATH`, which the dev container provides.
+
 1. Build the WASM package:
    ```bash
    make wasm

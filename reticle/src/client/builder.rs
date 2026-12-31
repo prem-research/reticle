@@ -1,0 +1,236 @@
+use std::time::Duration;
+
+use libattest::{
+    error::{AttestationError, Context, Expose},
+    validation::Validator,
+};
+use reqwest::{
+    Url,
+    header::{HeaderMap, HeaderValue},
+};
+use snp_attest::kds::Kds;
+use tdx_attest::pcs::Pcs;
+
+#[cfg(target_family = "wasm")]
+use wasm_bindgen::prelude::*;
+
+use super::Client;
+use crate::{
+    httpclient::{SafeHttp, SafeHttpBuilder},
+    measurements::{MeasurementsProvider, url::UrlMeasurements},
+    query::QueryParams,
+    rego::{PolicyProvider, UrlPolicies},
+    sigstore,
+};
+
+#[cfg_attr(target_family = "wasm", wasm_bindgen)]
+pub struct ClientBuilder {
+    /// base url for PREM attestation server
+    url: String,
+    /// base url for sigstore repository
+    sigstore_url: String,
+    /// intel collateral server
+    pcs: Pcs,
+    // amd collateral server
+    kds: Kds,
+
+    /// Provider for Rego policies
+    policies: Box<dyn PolicyProvider + Send>,
+
+    /// PodVM measurements golden reference values
+    /// to be injected into the regorous engine for
+    /// validation
+    measurements: Box<dyn MeasurementsProvider + Send>,
+
+    headers: HeaderMap,
+
+    /// Whether to skip policy and reference measurement validation.
+    skip_policies: bool,
+    allow_mock_attestation: bool,
+
+    http_client: SafeHttpBuilder,
+}
+
+const PREM_PCCS: &str = "https://pccs.prem.io/";
+const PREM_KCDS: &str = "https://kcds.prem.io";
+const PREM_MEASUREMENTS: &str = "https://trustbase.prem.io";
+
+#[cfg_attr(target_family = "wasm", wasm_bindgen)]
+impl ClientBuilder {
+    #[cfg_attr(target_family = "wasm", wasm_bindgen(constructor))]
+    pub fn new(url: &str) -> Self {
+        Self {
+            url: url.to_string(),
+            pcs: Pcs::new(PREM_PCCS).unwrap(),
+            kds: Kds::new(PREM_KCDS).unwrap(),
+            policies: Box::new(UrlPolicies::new(PREM_MEASUREMENTS).unwrap()),
+            measurements: Box::new(UrlMeasurements::new(PREM_MEASUREMENTS).unwrap()),
+            headers: HeaderMap::default(),
+            sigstore_url: PREM_MEASUREMENTS.to_string(),
+            skip_policies: false,
+            allow_mock_attestation: false,
+            http_client: SafeHttpBuilder::default().with_timeout(Duration::from_secs(10)), // set a good default for the reticle client
+        }
+    }
+
+    /// Sets `Authorization` header
+    pub fn with_authorization(mut self, token: &str) -> Result<Self, AttestationError> {
+        self.headers
+            .insert("Authorization", HeaderValue::from_str(token)?);
+
+        Ok(self)
+    }
+
+    /// Sets custom KDS for AMD collateral server
+    pub fn with_kds(mut self, kds: Kds) -> Self {
+        self.kds = kds;
+        self
+    }
+
+    /// Timeout specified in seconds for all outgoing HTTP requests
+    /// coming from this Reticle client
+    pub fn with_timeout(self, timeout: u64) -> Self {
+        let timeout = Duration::from_secs(timeout);
+        Self {
+            http_client: self.http_client.with_timeout(timeout),
+            ..self
+        }
+    }
+
+    /// Sets custom PCS for Intel collateral server
+    pub fn with_pcs(mut self, pcs: Pcs) -> Self {
+        self.pcs = pcs;
+        self
+    }
+
+    /// sets the confidential policy provider to URL source with the specified url
+    pub fn with_policies_url(mut self, url: &str) -> libattest::Result<Self> {
+        self.policies = Box::new(UrlPolicies::new(url)?);
+        Ok(self)
+    }
+
+    /// Sets the Trustbase URL where to look for measurements (golden values)
+    pub fn with_measurements_url(self, url: &str) -> libattest::Result<Self> {
+        // replace measurements provider
+        Ok(Self {
+            measurements: Box::new(UrlMeasurements::new(url)?),
+            ..self
+        })
+    }
+
+    /// Skips the creation of the Rego validator and
+    /// measurement verification alltogether
+    pub fn unsafe_client(self) -> Self {
+        Self {
+            skip_policies: true,
+            ..self
+        }
+    }
+
+    /// Accepts mock CPU/GPU reports after checking their nonce bindings.
+    /// Disabled by default; does not change policy validation.
+    pub fn with_mock_attestation(mut self) -> Self {
+        self.allow_mock_attestation = true;
+        self
+    }
+
+    #[wasm_bindgen(js_name = build)]
+    #[cfg(target_family = "wasm")]
+    /// Cancellation aware JS export of ClientBuilder.build
+    pub async fn _js_build(
+        self,
+        signal: Option<web_sys::AbortSignal>,
+    ) -> Result<Client, AttestationError> {
+        use libattest::error::root::Root;
+
+        let job = async move { self.build().await };
+
+        if let Some(signal) = signal {
+            let signal = super::cancellation::Aborter::new(signal);
+            signal.run(job).await.js_root()?
+        } else {
+            job.await
+        }
+    }
+}
+
+impl ClientBuilder {
+    pub async fn build(mut self) -> Result<Client, AttestationError> {
+        let url = self
+            .url
+            .parse::<Url>()
+            .context("cannot build client with supplied url because it is invalid")
+            .expose_error()?;
+
+        let http_client = std::mem::take(&mut self.http_client).build();
+
+        // if the user has requested to skip validation
+        // we don't even waste time building the validator
+        let validator = if !self.skip_policies {
+            Some(self.build_validator(&http_client).await?)
+        } else {
+            None
+        };
+
+        Ok(Client {
+            url,
+            kds: self.kds,
+            pcs: self.pcs,
+            query_params: QueryParams::new(),
+            policy_validator: validator,
+            allow_mock_attestation: self.allow_mock_attestation,
+            http_client,
+        })
+    }
+}
+
+impl ClientBuilder {
+    /// sets custom url for OPA policies index
+    pub fn with_policy_provider(mut self, policy: impl PolicyProvider + Send + 'static) -> Self {
+        self.policies = Box::new(policy);
+        self
+    }
+
+    /// Helper method to fetch the required collateral and
+    /// build a rego policy validator for the builder
+    async fn build_validator(&self, client: &SafeHttp) -> libattest::Result<Validator> {
+        let sigstore = sigstore::fetch_sigstore(&self.sigstore_url)
+            .await
+            .context("failed fetching sigstore verifier")?;
+
+        // fetch the rego policies and output a validator
+        // for us to inject the rest of the data
+        let validator = self
+            .policies
+            .fetch_validator(client, &sigstore)
+            .await
+            .context("failed fetching OPA policies from provider")?;
+
+        // fetch measurements from trustbase. these are our golden values
+        let measurements = self
+            .measurements
+            .fetch_measurements(client, &sigstore)
+            .await
+            .context("failed fetching measurements from provider")?;
+
+        let validator = validator
+            .add_measurements(measurements)?
+            .build()
+            .context("failed building the rego engine")?;
+
+        Ok(validator)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ClientBuilder;
+
+    #[test]
+    fn enabling_mock_attestation_preserves_policy_validation() {
+        let builder = ClientBuilder::new("http://localhost:8000").with_mock_attestation();
+
+        assert!(builder.allow_mock_attestation);
+        assert!(!builder.skip_policies);
+    }
+}
