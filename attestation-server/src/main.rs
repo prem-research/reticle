@@ -9,18 +9,21 @@ mod platforms;
 use std::ops::Deref;
 
 use anyhow::{Context, bail};
-use attestation_protocol::modules::{CpuModule, GpuModule, Modules};
+#[cfg(target_arch = "x86_64")]
+use attestation_protocol::modules::GpuModule;
+use attestation_protocol::modules::{CpuModule, Modules};
 use log::LevelFilter;
 use rocket::{State, catch, catchers, routes};
 use sev::firmware::guest::Firmware;
 use tokio::sync::Mutex;
 
+#[cfg(target_arch = "x86_64")]
+use crate::platforms::nvidia::NvidiaFairing;
 use crate::{
     modules::ModuleDetector,
     platforms::{
         attest::attest,
         azure::{AzureFairing, TpmDevice},
-        nvidia::NvidiaFairing,
         tdx::TdxProvider,
     },
     response::ApiJsonResult,
@@ -71,6 +74,7 @@ async fn main() -> Result<(), anyhow::Error> {
         _ => bail!("cpu module not yet supported by attestation-server"),
     };
 
+    #[cfg(target_arch = "x86_64")]
     if let Some(GpuModule::Nvidia) = modules.gpu() {
         // attach the nvidia fairing responsible for first attestation
         // and enable gpus for confidential computing operations
@@ -85,6 +89,7 @@ async fn main() -> Result<(), anyhow::Error> {
         .await?;
 
     // close sdk on shutdown
+    #[cfg(target_arch = "x86_64")]
     match modules.gpu() {
         Some(GpuModule::Nvidia) => nvat::SdkHandle::get_handle()?.shutdown(),
         Some(_) => todo!(),

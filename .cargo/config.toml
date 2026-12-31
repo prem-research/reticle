@@ -1,7 +1,7 @@
 [env]
 OPENSSL_STATIC = "1"
 
-[target.x86_64-unknown-linux-gnu]
+[target.'cfg(all(target_os = "linux", target_env = "gnu", any(target_arch = "x86_64", target_arch = "aarch64")))']
 rustflags = [
     "-C", "link-arg=-Wl,-Bstatic",
     "-C", "link-arg=-Wl,-Bdynamic",
