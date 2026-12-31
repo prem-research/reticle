@@ -17,9 +17,9 @@ async fn verify_attestation() {
 
     let verifier = ReportVerifierBuilder::new()
         .sev(async |quote| {
-            kds.fetch_certificates(quote)
-                .await
-                .map(SevQuoteVerifier::new)
+            let chain = kds.fetch_certificates(quote).await?;
+            let crl = kds.fetch_crl(quote).await?;
+            Ok(SevQuoteVerifier::new(chain).with_crl(crl))
         })
         .tdx(async |_| todo!())
         .fetch_collateral(&quote)

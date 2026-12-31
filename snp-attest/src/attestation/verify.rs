@@ -23,11 +23,9 @@ impl SevQuoteVerifier {
         }
     }
 
-    pub fn with_crl(self, crl: CRL) -> Self {
-        Self {
-            crl: Some(crl),
-            ..self
-        }
+    pub fn with_crl(mut self, crl: CRL) -> Self {
+        self.crl = Some(crl);
+        self
     }
 }
 
@@ -36,11 +34,13 @@ impl QuoteVerifier for SevQuoteVerifier {
     type Quote = SevQuote;
 
     fn verify(&self, quote: &SevQuote, nonce: &SevNonce) -> libattest::Result<SevClaims> {
-        if let Some(crl) = &self.crl {
-            crl.check_chain(&self.collateral)
-                .context("Certificate Revocation List botched the fetched AMD certificates")
-                .expose_error()?;
-        }
+        self.crl
+            .as_ref()
+            .context("AMD CRL is required for verification")
+            .expose_error()?
+            .check_chain(&self.collateral)
+            .context("AMD certificate revocation check failed")
+            .expose_error()?;
 
         quote.verify(&self.collateral, nonce)?;
 

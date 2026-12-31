@@ -21,6 +21,11 @@ pub enum CertificateError {
     #[error("this cryptographic entity is expired")]
     Expired,
 
+    #[error(
+        "this cryptographic entity was issued in the future. This could be due a badly configured clock."
+    )]
+    TimeTravel,
+
     #[error("certificate extension is malformed")]
     Extension,
 

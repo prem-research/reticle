@@ -56,11 +56,9 @@ impl VerifiedChain {
             .expose_error()
     }
 
-    /// returns true if one of the certificates matches this serial number
+    /// The ASK is the certificate in this chain issued by the AMD root.
     pub fn revoked(&self, revoked: &RevokedCert) -> bool {
-        self.vek.cert().tbs_certificate.serial_number == revoked.serial_number
-            || self.ca.ark.cert().tbs_certificate.serial_number == revoked.serial_number
-            || self.ca.ask.cert().tbs_certificate.serial_number == revoked.serial_number
+        self.ca.ask.cert().tbs_certificate.serial_number == revoked.serial_number
     }
 }
 
@@ -167,21 +165,26 @@ impl CRL {
     /// Passes if the certificates are not in the certificate revocation list
     /// Throws `AttestationError` on fail
     pub fn check_chain(&self, chain: &VerifiedChain) -> Result<(), AttestationError> {
-        if self.signer != &chain.ca.ark {
+        let list = &self.list.tbs_cert_list;
+        if self.signer != &chain.ca.ark || chain.ca.ask.cert().tbs_certificate.issuer != list.issuer
+        {
             return AttestationError::exposed(
                 "AMD CRL signer does not match the certificate chain's ARK",
             );
         }
 
-        let revoked = self
-            .list
-            .tbs_cert_list
+        let now = libattest::time::now();
+        let next_update = list.next_update.context("missing AMD CRL nextUpdate")?;
+        if list.this_update.to_system_time() > now || next_update.to_system_time() <= now {
+            return AttestationError::exposed("AMD CRL is outside its validity window");
+        }
+
+        if list
             .revoked_certificates
             .iter()
             .flatten()
-            .find(|revoked| chain.revoked(revoked));
-
-        if revoked.is_some() {
+            .any(|revoked| chain.revoked(revoked))
+        {
             return AttestationError::exposed("certificate has been revoked");
         }
 

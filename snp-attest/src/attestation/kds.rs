@@ -149,8 +149,7 @@ impl Kds {
             self.get_base_url(attestation.generation()?)
         ));
 
-        let resp = req.send().await?.bytes().await?;
-
+        let resp = req.send().await?.error_for_status()?.bytes().await?;
         CRL::from_der(&resp)
     }
 }

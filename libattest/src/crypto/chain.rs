@@ -30,6 +30,11 @@ impl<C: Cert + 'static> CertificateChain<C> {
         self.chain.last()
     }
 
+    pub fn leaf_issuer(&self) -> Option<&C> {
+        self.leaf()?;
+        self.chain.iter().rev().nth(1).or(self.anchor)
+    }
+
     pub fn with_certificate(mut self, other: C) -> Result<Self, CertificateError> {
         self.push_certificate(other)?;
         Ok(self)

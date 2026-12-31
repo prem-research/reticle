@@ -5,7 +5,7 @@ use anyhow::bail;
 use chrono::Utc;
 use libattest::p256::ecdsa::Signature;
 use libattest::{
-    crypto::{CertificateChain, algorithms::ecdsa::EcdsaCert},
+    crypto::{CertificateChain, algorithms::ecdsa::EcdsaCert, chain::crl::Crl},
     error::Context,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -37,7 +37,7 @@ impl<T> SignedResponse<T> {
     /// # Errors
     /// Returns error upon either:
     /// - the expected data of the
-    pub fn verify_signature(self) -> Result<T, TdxError>
+    pub fn verify_signature(self, root_crl: &Crl) -> Result<T, TdxError>
     where
         T: DeserializeOwned,
     {
@@ -57,7 +57,15 @@ impl<T> SignedResponse<T> {
             .context("failed re-serializing data into compact json")?;
 
         // verify signature and message using certificate chain
-        self.chain
+        let signer = self
+            .chain
+            .leaf()
+            .context("missing PCS signing certificate")?;
+
+        // check crl
+        root_crl.check_revoked(signer, &INTEL_CA)?;
+
+        signer
             .verify(&msg, &self.signature)
             .context("signed response has a bad signature")?;
 
