@@ -1,9 +1,5 @@
 use anyhow::Context;
-use attestation_protocol::modules::{
-    CpuModule,
-    GpuModule::{self},
-    Modules,
-};
+use attestation_protocol::modules::{CpuModule, GpuModule, Modules};
 use axum::{Router, http::StatusCode};
 use log::LevelFilter;
 use sev::firmware::guest::Firmware;
@@ -18,13 +14,14 @@ mod nonce;
 mod ohttp;
 pub mod response;
 
+#[cfg(target_arch = "x86_64")]
+use crate::attestation::nvidia::{NvidiaInitializer, NvidiaProvider};
 use crate::{
     attestation::{
         AttestationState,
         attest::{CpuAttestation, GpuAttestation, NoGpu},
         azure::TpmDevice,
         mock::{MockCpu, MockGpu},
-        nvidia::{NvidiaInitializer, NvidiaProvider},
         tdx::TdxProvider,
     },
     config::ServerConfig,
@@ -68,6 +65,7 @@ async fn main() -> anyhow::Result<()> {
 
     let gpu: Box<dyn GpuAttestation + Send + Sync> = match modules.gpu() {
         Some(GpuModule::Mock) => Box::new(MockGpu {}),
+        #[cfg(target_arch = "x86_64")]
         Some(GpuModule::Nvidia) => {
             let nvidia = NvidiaInitializer::initialize().await?;
             let nvidia = NvidiaProvider::new(nvidia);

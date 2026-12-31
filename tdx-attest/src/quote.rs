@@ -16,6 +16,7 @@ use crate::{
         types::{EnclaveReport, TdxQuoteBody, TdxQuoteHeader},
     },
     error::TdxError,
+    verify::claims::TdxClaims,
 };
 
 #[cfg(target_family = "wasm")]
@@ -160,7 +161,7 @@ impl TdxQuote {
 }
 
 impl Verifiable for TdxQuote {
-    type Claims<'a> = &'a TdxQuoteBody;
+    type Claims<'a> = TdxClaims;
 
     // fn claims(&self) -> Self::Claims<'_> {
     //     &self.body

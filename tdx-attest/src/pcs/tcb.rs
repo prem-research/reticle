@@ -2,17 +2,24 @@ use std::fmt::Display;
 
 use serde::{Deserialize, Serialize};
 
-use crate::dcap::types::Fmspc;
+use crate::dcap::types::{Fmspc, PceId};
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum TcbInfoId {
+    Sgx,
+    Tdx,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TcbInfo {
-    pub id: String,
+    pub id: TcbInfoId,
     pub version: u32,
     pub issue_date: String,
     pub next_update: String,
     pub fmspc: Fmspc,
-    pub pce_id: String,
+    pub pce_id: PceId,
     pub tcb_type: u32,
     pub tcb_evaluation_data_number: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -22,7 +29,7 @@ pub struct TcbInfo {
     pub tcb_levels: Vec<TcbLevel>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TdxModule {
     pub mrsigner: String,
@@ -30,7 +37,7 @@ pub struct TdxModule {
     pub attributes_mask: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TdxModuleIdentity {
     pub id: String,
@@ -40,7 +47,7 @@ pub struct TdxModuleIdentity {
     pub tcb_levels: Vec<TdxModuleTcbLevel>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TdxModuleTcbLevel {
     pub tcb: TdxModuleTcb,
@@ -55,14 +62,14 @@ pub struct TdxModuleTcb {
     pub isvsvn: u32,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub enum TdxModuleTcbStatus {
     UpToDate,
     OutOfDate,
     Revoked,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[must_use]
 pub struct TcbLevel {
@@ -73,14 +80,14 @@ pub struct TcbLevel {
     pub advisory_ids: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Tcb {
     pub pcesvn: u16,
     pub sgxtcbcomponents: Vec<TcbComponent>,
     pub tdxtcbcomponents: Option<Vec<TcbComponent>>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TcbComponent {
     pub svn: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -89,7 +96,7 @@ pub struct TcbComponent {
     pub component_type: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq, PartialOrd)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, PartialOrd)]
 pub enum TcbStatus {
     Revoked,
     OutOfDateConfigurationNeeded,

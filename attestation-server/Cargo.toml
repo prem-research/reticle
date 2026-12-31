@@ -20,7 +20,6 @@ anyhow = { workspace = true }
 base64 = { workspace = true }
 hex = { workspace = true }
 thiserror = { workspace = true }
-nvat = { git = "https://github.com/prem-research/nvat-rs.git", branch = "main" }
 tokio-util = { version = "0.7.20", features = ["compat", "io"] }
 
 libattest = { path = "../libattest" }
@@ -32,7 +31,6 @@ snp-attest = { path = "../snp-attest", default-features = false }
 env_logger = "0.11.8"
 log = "0.4.29"
 configfs-tsm = { version = "0.0.2" }
-nvml-wrapper = "0.12.1"
 reqwest = { workspace = true, features = ["blocking", "json", "stream"] }
 toml = "1.2.1"
 ohttp = { workspace = true, features = [
@@ -45,6 +43,10 @@ bhttp = { version = "0.8.0", features = ["http", "stream"] }
 futures = "0.3.34"
 config = { version = "0.15.27", default-features = false, features = ["toml"] }
 tower-http = { version = "0.7.1", features = ["cors", "normalize-path"] }
+
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+nvat = { git = "https://github.com/prem-research/nvat-rs.git", branch = "main" }
+nvml-wrapper = "0.12.1"
 
 [dev-dependencies]
 reticle = { path = "../reticle" }

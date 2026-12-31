@@ -24,6 +24,7 @@ use crate::{
 pub mod attest;
 pub mod azure;
 pub mod mock;
+#[cfg(target_arch = "x86_64")]
 pub mod nvidia;
 pub mod sev;
 pub mod tdx;

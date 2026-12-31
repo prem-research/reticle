@@ -1,12 +1,21 @@
 use chrono::Utc;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::pcs::tcb::{TcbLevel, TcbStatus};
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum EnclaveIdentityId {
+    Qe,
+    Qve,
+    Qae,
+    TdQe,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnclaveIdentity {
-    pub id: String,
+    pub id: EnclaveIdentityId,
     pub version: u32,
     pub issue_date: String,
     pub next_update: String,
@@ -25,7 +34,7 @@ pub struct EnclaveIdentity {
     pub tcb_levels: Vec<QeTcbLevel>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[must_use]
 pub struct QeTcbLevel {
@@ -34,7 +43,7 @@ pub struct QeTcbLevel {
     pub tcb_status: TcbStatus,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct QeTcb {
     pub isvsvn: u16,
 }

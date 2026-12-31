@@ -1,5 +1,6 @@
 FROM debian:trixie-slim AS runtime
 ARG SYSROOT
+ARG BINARY=./target/release/attestation-server
 
 WORKDIR /app
 
@@ -7,7 +8,7 @@ WORKDIR /app
 # COPY --from=builder /sysroot /sysroot
 
 COPY ${SYSROOT}/lib /sysroot/lib
-COPY ./target/release/attestation-server /attestation-server
+COPY ${BINARY} /attestation-server
 COPY ./attestation-server/entrypoint.sh /entrypoint.sh
 
 RUN apt-get update \

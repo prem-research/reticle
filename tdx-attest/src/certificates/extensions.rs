@@ -51,9 +51,12 @@ impl TcbExtension {
 }
 
 #[derive(Debug)]
+/// Represents a possible encoded field type in the extensions
+/// of the PCK Certificate
 pub enum SgxExtension<'a> {
     Fmspc(&'a OctetStringRef),
     Tcb(TcbExtension),
+    PceId(&'a OctetStringRef),
     Unknown {
         identifier: ObjectIdentifier,
         value: AnyRef<'a>,
@@ -61,6 +64,10 @@ pub enum SgxExtension<'a> {
 }
 
 impl SgxExtension<'_> {
+    const FMSPC_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113741.1.13.1.4");
+    const TCB_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113741.1.13.1.2");
+    const PCEID_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113741.1.13.1.3");
+
     pub fn fmspc(&self) -> Option<types::Fmspc> {
         let Self::Fmspc(fmspc) = self else {
             return None;
@@ -75,6 +82,14 @@ impl SgxExtension<'_> {
             _ => None,
         }
     }
+
+    pub fn pce_id(&self) -> Option<types::PceId> {
+        let Self::PceId(pce_id) = self else {
+            return None;
+        };
+
+        pce_id.as_bytes().try_into().map(types::PceId).ok()
+    }
 }
 
 impl<'a> Decode<'a> for SgxExtension<'a> {
@@ -85,10 +100,13 @@ impl<'a> Decode<'a> for SgxExtension<'a> {
 
         let extension = match sequence.object_identifier {
             Self::FMSPC_OID => Self::Fmspc(sequence.data.decode_as()?),
-            Self::TCB_OID => Self::Tcb(
-                TcbExtension::decode(sequence.data)
-                    .ok_or(der::Error::new(der::ErrorKind::Failed, Length::new(0)))?,
-            ),
+            Self::PCEID_OID => Self::PceId(sequence.data.decode_as()?),
+            Self::TCB_OID => {
+                let tcb = TcbExtension::decode(sequence.data)
+                    .ok_or(der::Error::new(der::ErrorKind::Failed, Length::new(0)))?;
+
+                Self::Tcb(tcb)
+            }
             _ => Self::Unknown {
                 identifier: sequence.object_identifier,
                 value: sequence.data,
@@ -99,12 +117,8 @@ impl<'a> Decode<'a> for SgxExtension<'a> {
     }
 }
 
-impl SgxExtension<'_> {
-    const FMSPC_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113741.1.13.1.4");
-    const TCB_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113741.1.13.1.2");
-}
-
 #[derive(Debug)]
+/// A collection of SGX Extensions
 pub struct SgxExtensions<'a> {
     extensions: Vec<SgxExtension<'a>>,
 }
@@ -116,6 +130,10 @@ impl SgxExtensions<'_> {
 
     pub fn tcb(&self) -> Option<&TcbExtension> {
         self.extensions.iter().find_map(SgxExtension::tcb)
+    }
+
+    pub fn pce_id(&self) -> Option<types::PceId> {
+        self.extensions.iter().find_map(SgxExtension::pce_id)
     }
 }
 
