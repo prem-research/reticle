@@ -1,4 +1,5 @@
 pub mod client;
+pub mod gateway;
 pub mod httpclient;
 pub mod measurements;
 pub mod ohttp;

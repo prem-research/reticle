@@ -17,18 +17,9 @@ macro_rules! bail {
     }};
 }
 
-#[derive(Serialize)]
-pub struct ErrorInner {
-    /// this is always true, indicates in the json response
-    /// whether this is an error
-    failed: bool,
-    /// the text content of the error
-    error: String,
-}
-
 pub struct ApiError {
     status_code: StatusCode,
-    body: Json<ErrorInner>,
+    body: Json<attestation_protocol::api::ApiError>,
 }
 
 impl IntoResponse for ApiError {
@@ -39,7 +30,7 @@ impl IntoResponse for ApiError {
 
 impl From<anyhow::Error> for ApiError {
     fn from(value: anyhow::Error) -> Self {
-        let inner = ErrorInner {
+        let inner = attestation_protocol::api::ApiError {
             failed: true,
             error: value.to_string(),
         };

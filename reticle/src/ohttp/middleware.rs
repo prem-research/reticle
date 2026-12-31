@@ -1,14 +1,18 @@
+//! match error {}
 //! Shared OHTTP middleware and per-request encryption state.
 
 use std::{fmt, io};
 
+use attestation_protocol::api::ApiError;
 use futures::{
-    TryStreamExt,
+    AsyncReadExt, TryStreamExt,
     channel::{mpsc, oneshot},
     stream,
 };
 use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use reqwest::Url;
+
+use crate::client::gateway::GatewayError;
 
 use super::body::{ChannelWriter, driven_stream};
 use super::codec::{decode_response, invalid, request_head, upload};
@@ -21,6 +25,13 @@ const RESPONSE_TYPE: &str = "message/ohttp-chunked-res";
 pub(super) enum MiddlewareError {
     #[error(transparent)]
     Key(#[from] OhttpKeyError),
+    /// A returned error from the server
+    #[error("the http gateway returned an error: {0}")]
+    Gateway(GatewayError),
+
+    #[error("the request failed with status: {0}")]
+    Request(StatusCode),
+
     #[error(transparent)]
     Io(#[from] io::Error),
 }
@@ -132,22 +143,45 @@ impl ResponseDecoder {
         headers: &HeaderMap,
         body: ByteStream,
     ) -> Result<HttpResponse, MiddlewareError> {
-        if status == StatusCode::BAD_REQUEST {
-            return Err(OhttpKeyError::InvalidKey.into());
+        if !status.is_success() {
+            // try to decode the error from the body.
+            // If anything fails, just return the status code
+            let decode_error = async move {
+                let mut buffer = Vec::with_capacity(1024);
+
+                const MAX_ERROR: usize = 16000;
+                body.into_async_read()
+                    .take(MAX_ERROR as u64)
+                    .read_to_end(&mut buffer)
+                    .await
+                    .ok()?;
+
+                let error = serde_json::from_slice::<ApiError>(&buffer).ok()?;
+                Some(error)
+            };
+
+            return match decode_error.await {
+                Some(error) => {
+                    let error = GatewayError::from_components(headers, &error);
+                    Err(MiddlewareError::Gateway(error))
+                }
+                None => Err(MiddlewareError::Request(status)),
+            };
         }
-        if status != StatusCode::OK {
-            return Err(invalid(format!("OHTTP relay returned {status}")).into());
-        }
+
         let content_type = headers
             .get(header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.split(';').next());
+
         if !content_type.is_some_and(|value| value.trim().eq_ignore_ascii_case(RESPONSE_TYPE)) {
             return Err(invalid("unexpected OHTTP response content type").into());
         }
+
         self.sender
             .send(body)
             .map_err(|_| invalid("OHTTP response decoder closed"))?;
+
         Ok(decode_response(self.reader).await?)
     }
 }
