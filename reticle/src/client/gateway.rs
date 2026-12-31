@@ -40,6 +40,7 @@ impl Client {
         let response = self
             .http_client
             .get(url)
+            .headers(self.headers.clone())
             .query(&self.query_params)
             .query(&query)
             .send()

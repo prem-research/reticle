@@ -1,4 +1,5 @@
 pub mod builder;
+pub mod gateway;
 
 use attestation_protocol::{
     bind::Bind,
@@ -12,7 +13,7 @@ use libattest::{
     validation::{Validator, Verifiable},
 };
 use nvidia_attest::{EATToken, keychain::KeyChain, verifier::NvidiaVerifier};
-use reqwest::Url;
+use reqwest::{Url, header::HeaderMap};
 use serde::Serialize;
 use snp_attest::{kds::Kds, verify::SevQuoteVerifier};
 use tdx_attest::{TdxQuote, pcs::Pcs, verify::TdxQuoteVerifier};
@@ -32,7 +33,7 @@ use crate::{
 pub struct Client {
     /// base url
     url: Url,
-    // reqwest_client: reqwest::Client,
+    headers: HeaderMap,
     pub(super) query_params: QueryParams,
     /// Re-usable client with settings such as timeout
     /// and possiby retries and traceability

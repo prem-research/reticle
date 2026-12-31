@@ -165,6 +165,7 @@ impl ClientBuilder {
 
         Ok(Client {
             url,
+            headers: self.headers,
             kds: self.kds,
             pcs: self.pcs,
             query_params: QueryParams::new(),
