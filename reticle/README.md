@@ -171,7 +171,7 @@ const response = await tunnel.fetch_client()(new Request(backendUrl), {
 
 The client sets the outer `Content-Type` and `Accept` to the OHTTP media types. For cross-origin browser requests, the gateway's CORS policy must allow the supplied header names.
 
-An outer gateway HTTP 400 response causes `make_request()` and the function returned by `fetch_client()` to reject with `error.kind === OhttpKeyError.InvalidKey`. Import `OhttpKeyError` from the package to check this value. This classification uses the outer status code alone. Decrypted backend responses retain their own HTTP status.
+An outer gateway HTTP rejection populates `error.kind` with a `GatewayError` containing `status`, `message`, and, if available, `retry_after` in seconds. For cross-origin browser requests, the gateway must expose `Retry-After` via CORS. Decrypted backend responses retain their own HTTP status.
 
 ### `QueryParams`
 

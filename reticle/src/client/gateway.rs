@@ -1,3 +1,6 @@
+use std::io;
+
+use futures::TryStreamExt;
 use libattest::AttestationError;
 use reqwest::{IntoUrl, Response};
 use serde::Serialize;
@@ -5,7 +8,7 @@ use serde::Serialize;
 #[cfg(target_family = "wasm")]
 use wasm_bindgen::prelude::*;
 
-use crate::{Client, gateway::response_to_error};
+use crate::{Client, gateway::GatewayError};
 
 #[cfg_attr(target_family = "wasm", wasm_bindgen)]
 impl Client {
@@ -23,8 +26,13 @@ impl Client {
             .send()
             .await?;
 
-        if !response.status().is_success() {
-            match response_to_error(response).await? {}
+        let status = response.status();
+        if !status.is_success() {
+            let headers = response.headers().clone();
+            let body =
+                Box::pin(response.bytes_stream().map_err(io::Error::other)).into_async_read();
+            let error = GatewayError::from_response(status, &headers, body).await;
+            return Err(error.into_attestation_error());
         }
 
         Ok(response)

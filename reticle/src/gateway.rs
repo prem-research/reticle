@@ -1,19 +1,17 @@
-use std::{convert::Infallible, fmt::Display};
-
 use attestation_protocol::api::ApiError;
-use http::HeaderMap;
+use futures::io::{AsyncRead, AsyncReadExt};
+use http::{HeaderMap, StatusCode, header};
 use libattest::error::AttestationError;
-use reqwest::{IntoUrl, Response};
-use serde::{Deserialize, Serialize};
-
-use crate::Client;
 
 #[cfg(target_family = "wasm")]
 use wasm_bindgen::prelude::wasm_bindgen;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("gateway returned HTTP {status}: {message}")]
 #[cfg_attr(target_family = "wasm", wasm_bindgen)]
 pub struct GatewayError {
+    pub status: u16,
+
     #[cfg_attr(target_family = "wasm", wasm_bindgen(getter_with_clone))]
     pub message: String,
 
@@ -26,31 +24,36 @@ pub struct GatewayError {
 }
 
 impl GatewayError {
-    pub fn from_components(headers: &HeaderMap, body: &ApiError) -> GatewayError {
+    pub(crate) async fn from_response(
+        status: StatusCode,
+        headers: &HeaderMap,
+        body: impl AsyncRead + Unpin,
+    ) -> Self {
         let retry_after = headers
-            .get("Retry-After")
+            .get(header::RETRY_AFTER)
             .and_then(|header| header.to_str().ok())
             .and_then(|header| header.parse().ok());
 
-        GatewayError {
-            message: body.error.clone(),
+        const MAX_ERROR_BODY: usize = 16_000;
+        let mut buffer = Vec::new();
+        let body = body
+            .take((MAX_ERROR_BODY + 1) as u64)
+            .read_to_end(&mut buffer)
+            .await
+            .ok()
+            .filter(|&size| size <= MAX_ERROR_BODY)
+            .and_then(|_| serde_json::from_slice::<ApiError>(&buffer).ok());
+
+        let message = body.map_or_else(|| "".to_string(), |body| body.error);
+
+        Self {
+            status: status.as_u16(),
+            message,
             retry_after,
         }
     }
-}
 
-impl Display for GatewayError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
+    pub(crate) fn into_attestation_error(self) -> AttestationError {
+        AttestationError::with_root(self)
     }
-}
-
-pub async fn response_to_error(response: Response) -> Result<Infallible, AttestationError> {
-    let headers = response.headers().clone();
-
-    let error: ApiError = response.json().await?;
-    let error = GatewayError::from_components(&headers, &error);
-    let error = AttestationError::with_root(error);
-
-    Err(error)
 }

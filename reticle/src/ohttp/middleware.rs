@@ -1,22 +1,20 @@
-//! match error {}
 //! Shared OHTTP middleware and per-request encryption state.
 
 use std::{fmt, io};
 
-use attestation_protocol::api::ApiError;
 use futures::{
-    AsyncReadExt, TryStreamExt,
+    TryStreamExt,
     channel::{mpsc, oneshot},
     stream,
 };
 use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use reqwest::Url;
 
-use crate::client::gateway::GatewayError;
+use crate::gateway::GatewayError;
 
 use super::body::{ChannelWriter, driven_stream};
 use super::codec::{decode_response, invalid, request_head, upload};
-use super::{ByteStream, HttpRequest, HttpResponse, OhttpKeyError, Reader};
+use super::{ByteStream, HttpRequest, HttpResponse, Reader};
 
 const REQUEST_TYPE: &str = "message/ohttp-chunked-req";
 const RESPONSE_TYPE: &str = "message/ohttp-chunked-res";
@@ -24,13 +22,7 @@ const RESPONSE_TYPE: &str = "message/ohttp-chunked-res";
 #[derive(Debug, thiserror::Error)]
 pub(super) enum MiddlewareError {
     #[error(transparent)]
-    Key(#[from] OhttpKeyError),
-    /// A returned error from the server
-    #[error("the http gateway returned an error: {0}")]
     Gateway(GatewayError),
-
-    #[error("the request failed with status: {0}")]
-    Request(StatusCode),
 
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -144,29 +136,12 @@ impl ResponseDecoder {
         body: ByteStream,
     ) -> Result<HttpResponse, MiddlewareError> {
         if !status.is_success() {
-            // try to decode the error from the body.
-            // If anything fails, just return the status code
-            let decode_error = async move {
-                let mut buffer = Vec::with_capacity(1024);
+            let error = GatewayError::from_response(status, headers, body.into_async_read()).await;
+            return Err(MiddlewareError::Gateway(error));
+        }
 
-                const MAX_ERROR: usize = 16000;
-                body.into_async_read()
-                    .take(MAX_ERROR as u64)
-                    .read_to_end(&mut buffer)
-                    .await
-                    .ok()?;
-
-                let error = serde_json::from_slice::<ApiError>(&buffer).ok()?;
-                Some(error)
-            };
-
-            return match decode_error.await {
-                Some(error) => {
-                    let error = GatewayError::from_components(headers, &error);
-                    Err(MiddlewareError::Gateway(error))
-                }
-                None => Err(MiddlewareError::Request(status)),
-            };
+        if status != StatusCode::OK {
+            return Err(invalid(format!("OHTTP relay returned {status}")).into());
         }
 
         let content_type = headers

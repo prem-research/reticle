@@ -3,7 +3,6 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use serde::Serialize;
 
 pub type ApiJsonResult<T> = Result<Json<T>, ApiError>;
 pub type ApiResult<T> = Result<T, ApiError>;

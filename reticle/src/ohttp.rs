@@ -41,7 +41,7 @@ use wasm_bindgen::prelude::*;
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 #[derive(Error, Debug, Clone, Copy)]
 pub enum OhttpKeyError {
-    /// The outer gateway response had HTTP status 400.
+    /// Legacy classification for outer HTTP 400 responses.
     #[error("the OHTTP key was rejected by the server")]
     InvalidKey,
 }
@@ -71,14 +71,10 @@ impl AttestedHttp {
                 use middleware::MiddlewareError;
                 use reqwest_middleware::Error::Middleware;
 
-                // downcast the key error so that javascript consumer
-                // can distinguish between ohttp errors
-
                 if let Middleware(cause) = &error
-                    && let Some(MiddlewareError::Key(key)) =
-                        cause.downcast_ref::<middleware::MiddlewareError>()
+                    && let Some(MiddlewareError::Gateway(gateway)) = cause.downcast_ref()
                 {
-                    return AttestationError::with_root(*key);
+                    return gateway.clone().into_attestation_error();
                 }
 
                 AttestationError::from(error)
