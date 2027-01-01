@@ -1,5 +1,6 @@
 use anyhow::Context;
 use attestation_protocol::modules::{CpuModule, GpuModule, Modules};
+use attestation_server::{ohttp, response};
 use axum::{Router, http::StatusCode};
 use log::LevelFilter;
 use sev::firmware::guest::Firmware;
@@ -11,8 +12,6 @@ mod config;
 mod metadata;
 mod modules;
 mod nonce;
-mod ohttp;
-pub mod response;
 
 #[cfg(target_arch = "x86_64")]
 use crate::attestation::nvidia::{NvidiaInitializer, NvidiaProvider};
