@@ -8,12 +8,14 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 tinysig = { git = "https://github.com/prem-research/tinysig.git" }
+bytes = "1.11.0"
 nvidia-attest = { path = "../nvidia-attest" }
 reqwest.workspace = true
 snp-attest = { path = "../snp-attest" }
 tdx-attest = { path = "../tdx-attest" }
 azure-attest = { path = "../azure-attest" }
 attestation-protocol = { path = "../attestation-protocol" }
+thiserror.workspace = true
 wasm-bindgen.workspace = true
 serde-wasm-bindgen = "0.6"
 wasm-bindgen-futures.workspace = true
@@ -23,7 +25,6 @@ serde = { workspace = true, features = ["derive"] }
 hex.workspace = true
 futures = "0.3.32"
 web-sys = { version = "0.3.98", features = ["Request", "RequestInit"] }
-async-once-cell = "0.5.4"
 async-trait = "0.1.89"
 anyhow = { workspace = true, optional = true }
 clap = { version = "4.6.4", features = ["derive", "env"], optional = true }
@@ -32,8 +33,14 @@ tokio = { workspace = true, features = [
     "rt-multi-thread",
 ], optional = true }
 serde_json.workspace = true
+ohttp = { workspace = true, features = [
+    "rust-hpke",
+    "client",
+    "stream",
+] }
+bhttp = { version = "0.8.0", features = ["http", "stream"] }
 reqwest-middleware = { version = "0.5.2", features = ["http2", "json", "query", "stream"] }
-http = "1.4.0"
+http = "1.5.0"
 
 
 [dev-dependencies]

@@ -10,6 +10,8 @@ pub enum CpuModule {
     Sev,
     Tdx,
     Azure,
+    /// Debug-only provider; does not provide hardware attestation.
+    Mock,
 }
 
 #[cfg_attr(target_family = "wasm", wasm_bindgen)]
@@ -17,6 +19,8 @@ pub enum CpuModule {
 #[non_exhaustive]
 pub enum GpuModule {
     Nvidia,
+    /// Debug-only provider; does not provide hardware attestation.
+    Mock,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug)]
@@ -38,6 +42,17 @@ impl Modules {
 
     pub fn has_gpu(&self) -> bool {
         self.gpu.is_some()
+    }
+
+    /// Creats a set of Modules containing only mock
+    /// modules. Which is:
+    /// - cpu: [`CpuModule::Mock`]
+    /// - gpu: [`GpuModule::Mock`]
+    pub fn mock() -> Self {
+        Self {
+            cpu: CpuModule::Mock,
+            gpu: Some(GpuModule::Mock),
+        }
     }
 }
 

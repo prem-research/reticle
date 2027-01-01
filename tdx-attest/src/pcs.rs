@@ -21,6 +21,7 @@ use crate::{
 };
 
 const INTEL_PCS: &str = "https://api.trustedservices.intel.com/";
+const INTEL_ROOT_CRL: &str = "https://certificates.trustedservices.intel.com/IntelSGXRootCA.der";
 
 #[cfg(target_family = "wasm")]
 use wasm_bindgen::prelude::*;
@@ -66,13 +67,36 @@ impl Pcs {
             .parse_pem_chain(&urlencoding::decode_binary(certificate_chain.as_bytes()))
             .context("failed parsing crl certificate chain")?;
 
+        let issuer = chain
+            .leaf()
+            .context("missing PCK CRL signing certificate")?;
         let crl = response.bytes().await?;
-        let crl = Crl::from_der(chain, crl.to_vec()).context("failed parsing and verifying crl")?;
+        let crl = Crl::from_der(issuer, crl).context("failed parsing and verifying crl")?;
 
         Ok(crl)
     }
 
-    async fn fetch_qe_identity(&self) -> Result<EnclaveIdentity, TdxError> {
+    async fn fetch_root_crl(&self) -> Result<Crl, TdxError> {
+        let url = if self.base_url.host_str() == Some("api.trustedservices.intel.com") {
+            INTEL_ROOT_CRL.parse()?
+        } else {
+            self.base_url.join("/sgx/certification/v4/rootcacrl")?
+        };
+        let body = self
+            .client
+            .get(url)
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        // PCCS serves hex; Intel's distribution point serves DER.
+        let der = hex::decode(&body);
+        Crl::from_der(&*INTEL_CA, der.as_deref().unwrap_or(&body))
+            .context("failed parsing and verifying Intel root CRL")
+    }
+
+    async fn fetch_qe_identity(&self, root_crl: &Crl) -> Result<EnclaveIdentity, TdxError> {
         let mut url = self
             .base_url
             .join("/tdx/certification/v4/qe/identity")
@@ -88,13 +112,13 @@ impl Pcs {
             .await?;
 
         let identity: EnclaveIdentity = signed_response
-            .verify_signature()
+            .verify_signature(root_crl)
             .context("failed to verify pcs response")?;
 
         Ok(identity)
     }
 
-    async fn fetch_tcb_info(&self, fmspc: Fmspc) -> Result<TcbInfo, TdxError> {
+    async fn fetch_tcb_info(&self, fmspc: Fmspc, root_crl: &Crl) -> Result<TcbInfo, TdxError> {
         let mut url = self.base_url.join("/tdx/certification/v4/tcb").unwrap();
 
         let signed_response = self
@@ -110,7 +134,7 @@ impl Pcs {
             .await?;
 
         let tcb_info: TcbInfo = signed_response
-            .verify_signature()
+            .verify_signature(root_crl)
             .context("failed to verify tcb info signature from pcs")?;
 
         Ok(tcb_info)
@@ -127,12 +151,14 @@ impl Pcs {
 
         let issuer = quote.certification().leaf_issuer()?;
         let crl = self.fetch_crl(issuer).await?;
+        let root_crl = self.fetch_root_crl().await?;
 
-        let tcb_info = self.fetch_tcb_info(fmspc).await?;
-        let qe_identity = self.fetch_qe_identity().await?;
+        let tcb_info = self.fetch_tcb_info(fmspc, &root_crl).await?;
+        let qe_identity = self.fetch_qe_identity(&root_crl).await?;
 
         Ok(Collateral {
             crl,
+            root_crl,
             qe_identity,
             tcb_info,
         })
@@ -142,6 +168,7 @@ impl Pcs {
 #[cfg_attr(target_family = "wasm", wasm_bindgen)]
 pub struct Collateral {
     pub(crate) crl: Crl,
+    pub(crate) root_crl: Crl,
     pub(crate) qe_identity: EnclaveIdentity,
     pub(crate) tcb_info: TcbInfo,
 }
@@ -160,7 +187,7 @@ mod test {
 
         let pcs = Pcs::new("https://pccs.prem.io")?;
 
-        pcs.fetch_qe_identity()
+        pcs.fetch_qe_identity(&pcs.fetch_root_crl().await?)
             .await
             .context("failed fetching qe identity")?;
 

@@ -1,24 +1,43 @@
-use rocket::{Responder, serde::json::Json};
-use serde::Serialize;
+use axum::{
+    Json,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
 
-#[derive(Serialize)]
-pub struct ErrorInner {
-    failed: bool,
-    error: String,
+pub type ApiJsonResult<T> = Result<Json<T>, ApiError>;
+pub type ApiResult<T> = Result<T, ApiError>;
+
+#[macro_export]
+macro_rules! bail {
+    ($code: expr, $inner:tt) => {{
+        use $crate::response::ApiErrorExt as _;
+        let error = Err(ApiError::from(anyhow::anyhow!($inner)));
+        return error.with_code($code);
+    }};
 }
 
-#[derive(Responder)]
-#[response(status = 500, content_type = "json")]
-pub struct ApiError(Json<ErrorInner>);
+pub struct ApiError {
+    status_code: StatusCode,
+    body: Json<attestation_protocol::api::ApiError>,
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.status_code, self.body).into_response()
+    }
+}
 
 impl From<anyhow::Error> for ApiError {
     fn from(value: anyhow::Error) -> Self {
-        let inner = ErrorInner {
+        let inner = attestation_protocol::api::ApiError {
             failed: true,
             error: value.to_string(),
         };
 
-        ApiError(inner.into())
+        ApiError {
+            body: inner.into(),
+            status_code: StatusCode::INTERNAL_SERVER_ERROR,
+        }
     }
 }
 
@@ -26,6 +45,15 @@ pub fn ok<T>(ok: T) -> ApiJsonResult<T> {
     ApiJsonResult::Ok(Json(ok))
 }
 
-pub type ApiJsonResult<T> = Result<Json<T>, ApiError>;
+/// Extensions on ApiError types
+pub trait ApiErrorExt {
+    /// Replaces the default error status code with a more
+    /// appropriate one. 500 is the default.
+    fn with_code(self, status_code: StatusCode) -> Self;
+}
 
-// impl<T: std::error::Error> From<T> {}
+impl<T> ApiErrorExt for Result<T, ApiError> {
+    fn with_code(self, status_code: StatusCode) -> Self {
+        self.map_err(|err| ApiError { status_code, ..err })
+    }
+}

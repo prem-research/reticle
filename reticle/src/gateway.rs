@@ -1,54 +1,59 @@
-use std::{convert::Infallible, fmt::Display};
-
+use attestation_protocol::api::ApiError;
+use futures::io::{AsyncRead, AsyncReadExt};
+use http::{HeaderMap, StatusCode, header};
 use libattest::error::AttestationError;
-use reqwest::{IntoUrl, Response};
-use serde::{Deserialize, Serialize};
-
-use crate::Client;
 
 #[cfg(target_family = "wasm")]
 use wasm_bindgen::prelude::wasm_bindgen;
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("gateway returned HTTP {status}: {message}")]
 #[cfg_attr(target_family = "wasm", wasm_bindgen)]
-struct GatewayError {
+pub struct GatewayError {
+    pub status: u16,
+
     #[cfg_attr(target_family = "wasm", wasm_bindgen(getter_with_clone))]
-    #[serde(rename = "error")]
     pub message: String,
+
+    /// The server could expose a Retry-After header,
+    /// useful for when a resource might be re-available
+    /// after some time.
+    ///
+    /// Unit of measure: seconds
+    pub retry_after: Option<u64>,
 }
 
-impl Display for GatewayError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
+impl GatewayError {
+    pub(crate) async fn from_response(
+        status: StatusCode,
+        headers: &HeaderMap,
+        body: impl AsyncRead + Unpin,
+    ) -> Self {
+        let retry_after = headers
+            .get(header::RETRY_AFTER)
+            .and_then(|header| header.to_str().ok())
+            .and_then(|header| header.parse().ok());
 
-async fn response_to_error(response: Response) -> Result<Infallible, AttestationError> {
-    let error: GatewayError = response.json().await?;
-    let error = AttestationError::with_root(error);
+        const MAX_ERROR_BODY: usize = 16_000;
+        let mut buffer = Vec::new();
+        let body = body
+            .take((MAX_ERROR_BODY + 1) as u64)
+            .read_to_end(&mut buffer)
+            .await
+            .ok()
+            .filter(|&size| size <= MAX_ERROR_BODY)
+            .and_then(|_| serde_json::from_slice::<ApiError>(&buffer).ok());
 
-    Err(error)
-}
+        let message = body.map_or_else(|| "".to_string(), |body| body.error);
 
-#[cfg_attr(target_family = "wasm", wasm_bindgen)]
-impl Client {
-    pub(crate) async fn request(
-        &self,
-        url: impl IntoUrl,
-        query: &impl Serialize,
-    ) -> Result<Response, AttestationError> {
-        let response = self
-            .http_client
-            .get(url)
-            .query(&self.query_params)
-            .query(&query)
-            .send()
-            .await?;
-
-        if !response.status().is_success() {
-            match response_to_error(response).await? {}
+        Self {
+            status: status.as_u16(),
+            message,
+            retry_after,
         }
+    }
 
-        Ok(response)
+    pub(crate) fn into_attestation_error(self) -> AttestationError {
+        AttestationError::with_root(self)
     }
 }

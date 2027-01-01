@@ -30,6 +30,13 @@ impl SafeHttpBuilder {
     }
 }
 
+/// Wraps an arbitrary reqwest client with the default 10s timeout middleware,
+/// for transports (e.g. native OHTTP) that need their own reqwest settings
+/// and extra middleware on top.
+pub fn client_builder(reqwest: reqwest::Client) -> ClientBuilder {
+    ClientBuilder::new(reqwest).with(DefaultTimeout(Duration::from_secs(10)))
+}
+
 /// Middleware applying a default timeout to every outgoing request.
 ///
 /// `Request::timeout_mut` is honored on every target (wasm32 maps it to fetch's `AbortSignal`).

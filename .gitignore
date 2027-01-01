@@ -13,6 +13,7 @@ settings.local.json
 .DS_STORE
 
 # editors
-.zed/
+/.zed/*
+!/.zed/wasm-profile.json
 .vscode/
 # .claude/

@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 digest = "0.11"
+hex = { workspace = true, features = ["serde"] }
 postcard = "1.1"
 serde = { workspace = true, features = ["derive"] }
 sha2 = "0.11"
@@ -13,6 +14,7 @@ azure-attest = { path = "../azure-attest" }
 snp-attest = { path = "../snp-attest" }
 nvidia-attest = { path = "../nvidia-attest" }
 serde_with = { version = "3.22.0", features = ["base64"] }
+ohttp = { workspace = true, features = ["rust-hpke"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 wasm-bindgen.workspace = true

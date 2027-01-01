@@ -192,6 +192,11 @@ COPY --from=sysroot-builder ${SYSROOT}/ /
 FROM sysroot-builder AS development
 
 ARG RUST_TARGET
+COPY rust-toolchain.toml /tmp/rust-toolchain.toml
+RUN cd /tmp \
+    && cargo --version \
+    && rustup default "$(rustup show active-toolchain | awk '{print $1}')" \
+    && rm rust-toolchain.toml
 RUN if [ -n "${RUST_TARGET}" ]; then rustup target add "${RUST_TARGET}"; fi
 
 RUN chmod -R a+rwX "${SYSROOT}"

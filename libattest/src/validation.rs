@@ -24,7 +24,7 @@ pub struct ValidationBuilder {
 }
 
 impl ValidationBuilder {
-    pub fn add_meaurements(mut self, measurements: impl Serialize) -> crate::Result<Self> {
+    pub fn add_measurements(mut self, measurements: impl Serialize) -> crate::Result<Self> {
         #[derive(Serialize)]
         struct Measurements<T> {
             measurements: T,

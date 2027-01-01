@@ -1,0 +1,29 @@
+{
+  "profiles": {
+    "Reticle WASM": {
+      "settings": {
+        "lsp": {
+          "rust-analyzer": {
+            "initialization_options": {
+              "cargo": {
+                "target": "wasm32-unknown-unknown",
+                "buildScripts": {
+                  "overrideCommand": [
+                    "cargo", "check", "-p", "reticle", "--lib",
+                    "--target", "wasm32-unknown-unknown", "--message-format=json"
+                  ]
+                }
+              },
+              "check": {
+                "overrideCommand": [
+                  "cargo", "check", "-p", "reticle", "--lib",
+                  "--target", "wasm32-unknown-unknown", "--message-format=json"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

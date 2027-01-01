@@ -1,117 +1,113 @@
 use der::oid::db::rfc5912::ECDSA_WITH_SHA_256;
 use der::{Decode, Encode};
 use p256::ecdsa::Signature;
-use x509_cert::crl::CertificateList;
-use x509_cert::der::DecodePem;
+use spki::SubjectPublicKeyInfoOwned;
+use x509_cert::{crl::CertificateList, der::DecodePem, ext::pkix::KeyUsage};
 
 use crate::crypto::CertificateError;
 use crate::crypto::algorithms::{Cert, CertFormat};
-use crate::crypto::chain::CertificateChain;
-
-mod sealed {
-    pub trait Sealed {}
-}
 
 pub struct Crl {
     list: CertificateList,
-    _signature: Signature,
+    issuer_key: SubjectPublicKeyInfoOwned,
 }
-
-impl sealed::Sealed for Crl {}
 
 impl Crl {
     pub fn from_pem(
-        verifier: impl signature::Verifier<Signature>,
+        issuer: &(impl CertFormat + signature::Verifier<Signature>),
         pem: impl AsRef<[u8]>,
     ) -> Result<Self, CertificateError> {
         let list = CertificateList::from_pem(pem)?;
-        Self::from_certificate_list(verifier, list)
+        Self::from_certificate_list(issuer, list)
     }
 
     pub fn from_der(
-        verifier: impl signature::Verifier<Signature>,
+        issuer: &(impl CertFormat + signature::Verifier<Signature>),
         der: impl AsRef<[u8]>,
     ) -> Result<Self, CertificateError> {
         let list = CertificateList::from_der(der.as_ref())?;
-        Self::from_certificate_list(verifier, list)
+        Self::from_certificate_list(issuer, list)
     }
 
-    pub fn from_certificate_list(
-        verifier: impl signature::Verifier<Signature>,
-        list: CertificateList,
-    ) -> Result<Self, CertificateError> {
-        // let list: CertificateList<Rfc5280> = CertificateList::from_pem(pem)?;
-
-        // verify validity of crl
-        let expired = list
-            .tbs_cert_list
+    fn is_valid(&self) -> Result<(), CertificateError> {
+        let now = crate::time::now();
+        let list = &self.list.tbs_cert_list;
+        if list
             .next_update
-            .is_some_and(|a| a.to_system_time() < crate::time::now());
-
-        if expired {
+            .ok_or(CertificateError::WrongFormat)?
+            .to_system_time()
+            <= now
+        {
             return Err(CertificateError::Expired);
         }
 
-        // signature is over der bytes
-        let tbs_list = list.tbs_cert_list.to_der()?;
+        if list.this_update.to_system_time() > now {
+            return Err(CertificateError::TimeTravel);
+        }
 
-        // verify correct format of signature
+        Ok(())
+    }
+
+    pub fn from_certificate_list(
+        issuer: &(impl CertFormat + signature::Verifier<Signature>),
+        list: CertificateList,
+    ) -> Result<Self, CertificateError> {
+        let issuer_cert = issuer.certificate();
+        if issuer_cert.subject() != &list.tbs_cert_list.issuer
+            || !issuer_cert
+                .get_extension::<KeyUsage>()?
+                .is_some_and(|(_, usage)| usage.crl_sign())
+        {
+            return Err(CertificateError::BadChain);
+        }
+
+        if list.signature_algorithm != list.tbs_cert_list.signature {
+            return Err(CertificateError::WrongFormat);
+        }
         list.signature_algorithm
             .assert_algorithm_oid(ECDSA_WITH_SHA_256)
             .map_err(CertificateError::WrongAlgorithm)?;
 
-        // re-interpret the signature as NistP256
         let signature = list
             .signature
             .as_bytes()
             .ok_or(CertificateError::WrongFormat)?;
 
-        let signature =
-            Signature::from_der(signature).expect("could not re-decode an encoded signature");
+        let signature = Signature::from_der(signature).map_err(CertificateError::BadSignature)?;
+        issuer.verify(&list.tbs_cert_list.to_der()?, &signature)?;
 
-        // verify the signature of the certificate chain
-        verifier.verify(&tbs_list, &signature)?;
-
-        // ok!
-        Ok(Self {
+        let crl = Self {
             list,
-            _signature: signature,
-        })
+            issuer_key: issuer_cert.subject_public_key_info().clone(),
+        };
+        crl.is_valid()?;
+        Ok(crl)
     }
-}
 
-pub trait VerifyCrl<Tbs>: sealed::Sealed {
-    fn check_revoked(&self, tbs: &Tbs) -> Result<(), CertificateError>;
-}
+    pub fn check_revoked<C: Cert>(&self, cert: &C, issuer: &C) -> Result<(), CertificateError> {
+        self.is_valid()?;
+        let issuer_cert = issuer.certificate();
+        let list = &self.list.tbs_cert_list;
+        if cert.certificate().issuer() != &list.issuer
+            || issuer_cert.subject() != &list.issuer
+            || issuer_cert.subject_public_key_info() != &self.issuer_key
+        {
+            return Err(CertificateError::BadChain);
+        }
+        issuer.verify_cert(cert)?;
 
-impl<C: Cert> VerifyCrl<CertificateChain<C>> for Crl {
-    fn check_revoked(&self, tbs: &CertificateChain<C>) -> Result<(), CertificateError> {
-        tbs.chain
-            .iter()
-            .try_for_each(|cert| self.check_revoked(cert))
-    }
-}
-
-impl<C: CertFormat> VerifyCrl<C> for Crl {
-    fn check_revoked(&self, tbs: &C) -> Result<(), CertificateError> {
-        let certificates = self
-            .list
-            .tbs_cert_list
+        let serial_number = cert.certificate().serial_number();
+        if list
             .revoked_certificates
             .iter()
-            .flatten();
-
-        // if this serial number is found in the list, the certificate has been revoked
-        let serial_number = tbs.certificate().serial_number().clone();
-
-        let found = certificates
-            .map(|cert| &cert.serial_number)
-            .find(|&serial| serial == &serial_number);
-
-        match found {
-            Some(_) => Err(CertificateError::Revoked { serial_number }),
-            None => Ok(()),
+            .flatten()
+            .any(|entry| &entry.serial_number == serial_number)
+        {
+            return Err(CertificateError::Revoked {
+                serial_number: serial_number.clone(),
+            });
         }
+        Ok(())
     }
 }
 

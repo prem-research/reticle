@@ -4,10 +4,15 @@
 
 use std::collections::BTreeMap;
 
-use attestation_protocol::report::manifest::{InitData, PodManifest};
+use attestation_protocol::{
+    measurements::{
+        HashAlgorithm, InitData as CatalogInitData, InitDataInner, Measurements, Release,
+        RevokedWorkload, TdxMeasurements, TeeMeasurements, Workload,
+    },
+    report::manifest::{InitData, PodManifest},
+};
 use azure_attest::quote::claims::HardwareClaims;
 use libattest::validation::{ValidationResult, Validator};
-use reticle::measurements::Measurements;
 use serde::Serialize;
 use serde_json::{json, to_value};
 use tdx_attest::{
@@ -31,74 +36,68 @@ fn manifest() -> PodManifest {
         init_data: InitData { gpus: 0 },
         workload_id: "deepseek".to_owned(),
         podvm_version: "v0.3.19".to_owned(),
+        ohttp_key_config: None,
     }
 }
 
-struct Catalog {
-    mr_config_id: [u8; 48],
-    initdata_sha256: [u8; 32],
-}
-
-fn processor_keyed_catalog() -> (Measurements, Catalog) {
-    let initdata = Catalog {
-        mr_config_id: register(0x01),
-        initdata_sha256: [0x02; 32],
+fn processor_keyed_catalog() -> Measurements {
+    let tdx = BTreeMap::from([
+        (
+            PROCESSOR.to_owned(),
+            TdxMeasurements {
+                mr_td: register(0x10),
+                rtmr_0: register(0x11),
+                rtmr_1: register(0x12),
+                rtmr_2: register(0x13),
+            },
+        ),
+        (
+            "sapphire-rapids-8a00f".to_owned(),
+            TdxMeasurements {
+                mr_td: register(0x20),
+                rtmr_0: register(0x21),
+                rtmr_1: register(0x22),
+                rtmr_2: register(0x23),
+            },
+        ),
+    ]);
+    let workload = Workload {
+        initdata: CatalogInitData {
+            measurements: InitDataInner {
+                algorithm: HashAlgorithm::Sha384,
+                digest: vec![0x03; 48],
+                path: format!("init-data/{}.toml", "04".repeat(32)),
+                sha256: [0x02; 32],
+                host_data: [0x05; 32],
+                mr_config_id: register(0x01),
+            },
+            previous: None,
+        },
+        releases: BTreeMap::from([(
+            "v0.3.19".to_owned(),
+            TeeMeasurements {
+                snp: None,
+                tdx: Some(tdx),
+            },
+        )]),
     };
 
-    let workload_initdata = json!({
-        "algorithm": "sha384",
-        "digest": "03".repeat(48),
-        "path": format!("init-data/{}.toml", "04".repeat(32)),
-        "sha256": hex::encode(initdata.initdata_sha256),
-        "host_data": "05".repeat(32),
-        "mr_config_id": hex::encode(initdata.mr_config_id),
-    });
-
-    let measurements = json!({
-        "schema_version": 1,
-        "schema": "schemas/measurements.schema.json",
-        "release": {
-            "version": "v1.1.3",
-            "source_repository": "https://github.com/prem-research/trustbase",
-            "source_revision": "06".repeat(20),
+    Measurements {
+        schema_version: 1,
+        schema: "schemas/measurements.schema.json".to_owned(),
+        release: Release {
+            version: "v1.1.3".to_owned(),
+            source_repository: "https://github.com/prem-research/trustbase".to_owned(),
+            source_revision: [0x06; 20],
+            previous: None,
         },
-        "workloads": {
-            "deepseek": {
-                "initdata": workload_initdata,
-                "releases": {
-                    "v0.3.19": {
-                        "tdx": BTreeMap::from([
-                            (
-                                PROCESSOR,
-                                json!({
-                                    "mr_td": hex::encode(register(0x10)),
-                                    "rtmr_0": hex::encode(register(0x11)),
-                                    "rtmr_1": hex::encode(register(0x12)),
-                                    "rtmr_2": hex::encode(register(0x13)),
-                                }),
-                            ),
-                            (
-                                "sapphire-rapids-8a00f",
-                                json!({
-                                    "mr_td": hex::encode(register(0x20)),
-                                    "rtmr_0": hex::encode(register(0x21)),
-                                    "rtmr_1": hex::encode(register(0x22)),
-                                    "rtmr_2": hex::encode(register(0x23)),
-                                }),
-                            ),
-                        ]),
-                    }
-                }
-            }
-        }
-    });
-
-    let measurements =
-        serde_json::from_value(measurements).expect("processor-keyed catalog should parse");
-    (measurements, initdata)
+        workloads: BTreeMap::from([("deepseek".to_owned(), workload)]),
+        revoked: Vec::new(),
+    }
 }
 
-fn matching_claims(catalog: &Catalog) -> TdxQuoteBody {
+fn matching_claims(catalog: &Measurements) -> TdxQuoteBody {
+    let initdata = &catalog.workloads["deepseek"].initdata.measurements;
     TdxQuoteBody {
         tee_tcb_svn: [7, 3, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         mrseam: sha(0),
@@ -107,7 +106,7 @@ fn matching_claims(catalog: &Catalog) -> TdxQuoteBody {
         tdattributes: [0; 8],
         xfam: [0; 8],
         mrtd: sha(0x20),
-        mrconfigid: catalog.mr_config_id,
+        mrconfigid: initdata.mr_config_id,
         mrowner: register(0),
         mrownerconfig: register(0),
         rtmr: [sha(0x21), sha(0x22), sha(0x23), sha(0x24)],
@@ -166,7 +165,7 @@ fn evaluate(measurements: Measurements, claims: &impl Serialize) -> ValidationRe
     }
 
     let validator = Validator::builder()
-        .add_meaurements(measurements)
+        .add_measurements(measurements)
         .expect("catalog should convert to Rego data")
         .add_policy(POLICY)
         .build()
@@ -185,7 +184,7 @@ fn evaluate(measurements: Measurements, claims: &impl Serialize) -> ValidationRe
 
 #[test]
 fn expanded_claims_preserve_legacy_quote_serialization() {
-    let (_, catalog) = processor_keyed_catalog();
+    let catalog = processor_keyed_catalog();
     let body = matching_claims(&catalog);
     let claims = with_collateral(&body);
     let mut serialized = to_value(&claims).expect("expanded TDX claims should serialize");
@@ -211,8 +210,8 @@ fn expanded_claims_preserve_legacy_quote_serialization() {
 
 #[test]
 fn existing_tdx_policy_accepts_matching_expanded_claims() {
-    let (measurements, catalog) = processor_keyed_catalog();
-    let claims = with_collateral(&matching_claims(&catalog));
+    let measurements = processor_keyed_catalog();
+    let claims = with_collateral(&matching_claims(&measurements));
 
     match evaluate(measurements, &claims) {
         ValidationResult::Success => {}
@@ -222,8 +221,8 @@ fn existing_tdx_policy_accepts_matching_expanded_claims() {
 
 #[test]
 fn existing_tdx_policy_rejects_mismatched_expanded_claims() {
-    let (measurements, catalog) = processor_keyed_catalog();
-    let mut body = matching_claims(&catalog);
+    let measurements = processor_keyed_catalog();
+    let mut body = matching_claims(&measurements);
     body.rtmr[2] = sha(0x30);
 
     assert!(matches!(
@@ -234,9 +233,10 @@ fn existing_tdx_policy_rejects_mismatched_expanded_claims() {
 
 #[test]
 fn processor_keyed_catalog_matches_listed_processor() {
-    let (measurements, catalog) = processor_keyed_catalog();
+    let measurements = processor_keyed_catalog();
+    let claims = matching_claims(&measurements);
 
-    match evaluate(measurements, &matching_claims(&catalog)) {
+    match evaluate(measurements, &claims) {
         ValidationResult::Success => {}
         ValidationResult::Failure { coverage } => panic!("{coverage}"),
     }
@@ -244,8 +244,8 @@ fn processor_keyed_catalog_matches_listed_processor() {
 
 #[test]
 fn processor_keyed_catalog_rejects_unlisted_measurements() {
-    let (measurements, catalog) = processor_keyed_catalog();
-    let mut claims = matching_claims(&catalog);
+    let measurements = processor_keyed_catalog();
+    let mut claims = matching_claims(&measurements);
     claims.rtmr[2] = sha(0x30);
 
     assert!(matches!(
@@ -256,8 +256,8 @@ fn processor_keyed_catalog_rejects_unlisted_measurements() {
 
 #[test]
 fn processor_keyed_catalog_rejects_mixed_processor_registers() {
-    let (measurements, catalog) = processor_keyed_catalog();
-    let mut claims = matching_claims(&catalog);
+    let measurements = processor_keyed_catalog();
+    let mut claims = matching_claims(&measurements);
     claims.rtmr[0] = sha(0x11);
 
     assert!(matches!(
@@ -268,17 +268,17 @@ fn processor_keyed_catalog_rejects_mixed_processor_registers() {
 
 #[test]
 fn processor_keyed_catalog_rejects_revoked_initdata() {
-    let (mut measurements, catalog) = processor_keyed_catalog();
-    measurements
-        .revoked
-        .push(reticle::measurements::RevokedWorkload {
-            id: "deepseek".to_owned(),
-            sha256: catalog.initdata_sha256,
-            reason: "withdrawn".to_owned(),
-        });
+    let mut measurements = processor_keyed_catalog();
+    let claims = matching_claims(&measurements);
+    let initdata = &measurements.workloads["deepseek"].initdata.measurements;
+    measurements.revoked.push(RevokedWorkload {
+        id: "deepseek".to_owned(),
+        sha256: initdata.sha256,
+        reason: "withdrawn".to_owned(),
+    });
 
     assert!(matches!(
-        evaluate(measurements, &matching_claims(&catalog)),
+        evaluate(measurements, &claims),
         ValidationResult::Failure { .. }
     ));
 }

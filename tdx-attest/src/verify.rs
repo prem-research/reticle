@@ -1,15 +1,13 @@
 use std::ops::Deref;
 
-use libattest::{
-    crypto::chain::crl::VerifyCrl, error::Context, quote::QuoteVerifier, validation::Verifiable,
-};
+use libattest::{error::Context, quote::QuoteVerifier, validation::Verifiable};
 use sha2::{Digest, Sha256, digest::Update};
 use signature::Verifier;
 use zerocopy::IntoBytes;
 
 use crate::{
     TdxCertification, TdxQuote,
-    certificates::extensions::TcbExtension,
+    certificates::{ca::INTEL_CA, extensions::TcbExtension},
     dcap::types::{ReportData, TdxQuoteBody},
     error::TdxError,
     nonce::TdxNonce,
@@ -41,9 +39,11 @@ fn verify_qe_report(quote: &TdxQuote, collateral: &Collateral) -> Result<(), Tdx
         .pck_chain()
         .context("failed extracting pck chain from tdx quote")?;
 
-    // check for certificate revocation status
-    // in pcs obtained certificate revocation list
-    collateral.crl.check_revoked(pck_chain)?;
+    let pck = pck_chain.leaf().context("missing PCK certificate")?;
+    let issuer = pck_chain.leaf_issuer().context("missing PCK issuer")?;
+
+    collateral.root_crl.check_revoked(issuer, &INTEL_CA)?;
+    collateral.crl.check_revoked(pck, issuer)?;
 
     // Verify that pck_chain attests the qe signature
     let qe_report = certification
