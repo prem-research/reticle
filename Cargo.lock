@@ -185,6 +185,7 @@ dependencies = [
  "azure-attest",
  "digest 0.11.3",
  "getrandom 0.4.2",
+ "hex",
  "libattest",
  "nvidia-attest",
  "ohttp",

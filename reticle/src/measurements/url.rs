@@ -1,11 +1,8 @@
+use attestation_protocol::measurements::Measurements;
 use libattest::AttestationError;
 use reqwest::{IntoUrl, Url};
 
-use crate::{
-    httpclient::SafeHttp,
-    measurements::{Measurements, MeasurementsProvider},
-    sigstore::SigstoreVerifier,
-};
+use crate::{httpclient::SafeHttp, measurements::MeasurementsProvider, sigstore::SigstoreVerifier};
 
 pub struct UrlMeasurements {
     base_url: Url,

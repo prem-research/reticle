@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 digest = "0.11"
+hex = { workspace = true, features = ["serde"] }
 postcard = "1.1"
 serde = { workspace = true, features = ["derive"] }
 sha2 = "0.11"
