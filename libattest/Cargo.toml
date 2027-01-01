@@ -8,7 +8,7 @@ getrandom = "0.4.1"
 hex = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 anyhow = { workspace = true }
-regorus = { git = "https://github.com/microsoft/regorus.git", default-features = false, features = ["arc", "rvm", "regex", "std", "coverage"] }
+regorus = { git = "https://github.com/microsoft/regorus.git", default-features = false, features = ["arc", "rvm", "regex", "std", "coverage", "time"] }
 # serde_json = "1.0.149"
 serde-value = "0.7.0"
 x509-cert = { workspace = true }
