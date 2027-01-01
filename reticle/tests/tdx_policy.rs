@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use attestation_protocol::{
     measurements::{
-        HashAlgorithm, InitData as CatalogInitData, Measurements, Release, RevokedWorkload,
-        TdxMeasurements, TeeMeasurements, Workload,
+        HashAlgorithm, InitData as CatalogInitData, InitDataInner, Measurements, Release,
+        RevokedWorkload, TdxMeasurements, TeeMeasurements, Workload,
     },
     report::manifest::{InitData, PodManifest},
 };
@@ -63,12 +63,15 @@ fn processor_keyed_catalog() -> Measurements {
     ]);
     let workload = Workload {
         initdata: CatalogInitData {
-            algorithm: HashAlgorithm::Sha384,
-            digest: vec![0x03; 48],
-            path: format!("init-data/{}.toml", "04".repeat(32)),
-            sha256: [0x02; 32],
-            host_data: [0x05; 32],
-            mr_config_id: register(0x01),
+            measurements: InitDataInner {
+                algorithm: HashAlgorithm::Sha384,
+                digest: vec![0x03; 48],
+                path: format!("init-data/{}.toml", "04".repeat(32)),
+                sha256: [0x02; 32],
+                host_data: [0x05; 32],
+                mr_config_id: register(0x01),
+            },
+            previous: None,
         },
         releases: BTreeMap::from([(
             "v0.3.19".to_owned(),
@@ -94,6 +97,7 @@ fn processor_keyed_catalog() -> Measurements {
 }
 
 fn matching_claims(catalog: &Measurements) -> TdxQuoteBody {
+    let initdata = &catalog.workloads["deepseek"].initdata.measurements;
     TdxQuoteBody {
         tee_tcb_svn: [7, 3, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         mrseam: sha(0),
@@ -102,7 +106,7 @@ fn matching_claims(catalog: &Measurements) -> TdxQuoteBody {
         tdattributes: [0; 8],
         xfam: [0; 8],
         mrtd: sha(0x20),
-        mrconfigid: catalog.workloads["deepseek"].initdata.mr_config_id,
+        mrconfigid: initdata.mr_config_id,
         mrowner: register(0),
         mrownerconfig: register(0),
         rtmr: [sha(0x21), sha(0x22), sha(0x23), sha(0x24)],
@@ -266,9 +270,10 @@ fn processor_keyed_catalog_rejects_mixed_processor_registers() {
 fn processor_keyed_catalog_rejects_revoked_initdata() {
     let mut measurements = processor_keyed_catalog();
     let claims = matching_claims(&measurements);
+    let initdata = &measurements.workloads["deepseek"].initdata.measurements;
     measurements.revoked.push(RevokedWorkload {
         id: "deepseek".to_owned(),
-        sha256: measurements.workloads["deepseek"].initdata.sha256,
+        sha256: initdata.sha256,
         reason: "withdrawn".to_owned(),
     });
 

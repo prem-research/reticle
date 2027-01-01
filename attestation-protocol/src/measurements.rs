@@ -1,11 +1,20 @@
-//! Shared schema for the reference measurements catalog.
+//! Shared schema for the Trustbase reference measurements catalog.
+//!
+//! [`Measurements`] is the root type for the entire
+//! [Trustbase `measurements.json`](https://trustbase.prem.io/measurements.json)
+//! document. It contains schema and release metadata, workload init-data,
+//! expected SEV-SNP and TDX measurements by workload and version, and
+//! revocation entries.
+//!
+//! Reticle fetches the catalog, verifies its signature, and deserializes it
+//! into [`Measurements`]. Rego policies access it as `data.measurements`.
+//! Unknown JSON fields are ignored so newer catalogs can add fields.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Measurements {
     pub schema_version: u32,
     pub schema: String,
@@ -17,7 +26,6 @@ pub struct Measurements {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Release {
     pub version: String,
     pub source_repository: String,
@@ -30,7 +38,6 @@ pub struct Release {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct PreviousRelease {
     pub version: String,
 
@@ -39,7 +46,6 @@ pub struct PreviousRelease {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct RevokedWorkload {
     pub id: String,
 
@@ -50,15 +56,13 @@ pub struct RevokedWorkload {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Workload {
     pub initdata: InitData,
     pub releases: BTreeMap<String, TeeMeasurements>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct InitData {
+pub struct InitDataInner {
     pub algorithm: HashAlgorithm,
 
     #[serde(with = "hex::serde")]
@@ -76,6 +80,25 @@ pub struct InitData {
     pub mr_config_id: [u8; 48],
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+pub struct InitData {
+    #[serde(flatten)]
+    pub measurements: InitDataInner,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<PreviousInitData>,
+}
+
+/// Previous workload init-data with its Trustbase expiry timestamp.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct PreviousInitData {
+    #[serde(flatten)]
+    pub measurements: InitDataInner,
+
+    /// UTC timestamp in `YYYY-MM-DDTHH:MM:SSZ` format.
+    pub not_after: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HashAlgorithm {
@@ -89,7 +112,6 @@ pub enum HashAlgorithm {
 pub struct SevMeasurement(#[serde(with = "hex::serde")] pub [u8; 48]);
 
 #[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct TeeMeasurements {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snp: Option<BTreeMap<VcpuType, SevMeasurement>>,
@@ -98,7 +120,6 @@ pub struct TeeMeasurements {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct TdxMeasurements {
     #[serde(with = "hex::serde")]
     pub mr_td: [u8; 48],
@@ -278,12 +299,22 @@ allow if {{
     }
 
     #[test]
-    fn tdx_record_rejects_unknown_fields() {
+    fn catalog_round_trips_previous_initdata_and_ignores_unknown_fields() {
         let mut catalog = catalog();
+        let initdata = &mut catalog["workloads"]["deepseek"]["initdata"];
+        let mut previous = initdata.clone();
+        previous["not_after"] = json!("2027-01-02T00:00:00Z");
+        initdata["previous"] = previous;
+
+        let expected = catalog.clone();
         catalog["workloads"]["deepseek"]["releases"]["v0.3.19"]["tdx"]["granite-rapids-a06d1"]["unexpected"] =
             json!("00".repeat(48));
 
-        serde_json::from_value::<Measurements>(catalog)
-            .expect_err("TDX measurement records must reject unknown fields");
+        let measurements: Measurements =
+            serde_json::from_value(catalog).expect("catalog should parse with unknown fields");
+        assert_eq!(
+            serde_json::to_value(measurements).expect("catalog should serialize"),
+            expected,
+        );
     }
 }
